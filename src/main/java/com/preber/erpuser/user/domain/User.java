@@ -29,7 +29,7 @@ public class User extends BaseTimeEntity {
     private static final int EMPLOYEE_NUMBER_MAX_LENGTH = 20;
     private static final int NAME_MAX_LENGTH = 50;
     private static final int POSITION_MAX_LENGTH = 30;
-    private static final int TENANCY_NAME_MAX_LENGTH = 50;
+    private static final int WAREHOUSE_NAME_MAX_LENGTH = 50;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -52,11 +52,11 @@ public class User extends BaseTimeEntity {
     @Column(name = "tenancy_type", nullable = false, length = 10)
     private TenancyType tenancyType;
 
-    @Column(name = "tenancy_id")
-    private Long tenancyId;
+    @Column(name = "warehouse_id")
+    private Long warehouseId;
 
-    @Column(name = "tenancy_name", nullable = false, length = TENANCY_NAME_MAX_LENGTH)
-    private String tenancyName;
+    @Column(name = "warehouse_name", nullable = false, length = WAREHOUSE_NAME_MAX_LENGTH)
+    private String warehouseName;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 10)
@@ -74,14 +74,14 @@ public class User extends BaseTimeEntity {
             String name,
             String position,
             Role role,
-            Long tenancyId,
-            String tenancyName,
+            Long warehouseId,
+            String warehouseName,
             Long createdByUserId
     ) {
         this.employeeNumber = requireText(employeeNumber, "employeeNumber", EMPLOYEE_NUMBER_MAX_LENGTH);
         this.name = requireText(name, "name", NAME_MAX_LENGTH);
         this.position = optionalText(position, "position", POSITION_MAX_LENGTH);
-        assignRoleAndTenancy(role, tenancyId, tenancyName);
+        assignRoleAndTenancy(role, warehouseId, warehouseName);
         this.createdByUserId = createdByUserId;
         this.status = UserStatus.PENDING;
     }
@@ -92,9 +92,9 @@ public class User extends BaseTimeEntity {
         this.position = optionalText(position, "position", POSITION_MAX_LENGTH);
     }
 
-    /** 역할과 소속 변경. 역할이 요구하는 소속 유형과 tenancyId 유무를 함께 검증한다. */
-    public void changeRoleAndTenancy(Role role, Long tenancyId, String tenancyName) {
-        assignRoleAndTenancy(role, tenancyId, tenancyName);
+    /** 역할과 소속 변경. 역할이 요구하는 소속 유형과 warehouseId 유무를 함께 검증한다. */
+    public void changeRoleAndTenancy(Role role, Long warehouseId, String warehouseName) {
+        assignRoleAndTenancy(role, warehouseId, warehouseName);
     }
 
     /** 로그인 성공 기록. INACTIVE 계정은 로그인할 수 없다. */
@@ -150,18 +150,18 @@ public class User extends BaseTimeEntity {
         this.status = target;
     }
 
-    private void assignRoleAndTenancy(Role role, Long tenancyId, String tenancyName) {
+    private void assignRoleAndTenancy(Role role, Long warehouseId, String warehouseName) {
         Objects.requireNonNull(role, "role must not be null");
-        if (role.isHq() && tenancyId != null) {
-            throw new IllegalArgumentException("본사 역할(" + role + ")은 tenancyId 를 가질 수 없습니다.");
+        if (role.isHq() && warehouseId != null) {
+            throw new IllegalArgumentException("본사 역할(" + role + ")은 warehouseId 를 가질 수 없습니다.");
         }
-        if (role.isBranch() && tenancyId == null) {
-            throw new IllegalArgumentException("지점 역할(" + role + ")은 tenancyId 가 필요합니다.");
+        if (role.isBranch() && warehouseId == null) {
+            throw new IllegalArgumentException("지점 역할(" + role + ")은 warehouseId 가 필요합니다.");
         }
         this.role = role;
         this.tenancyType = role.getTenancyType();
-        this.tenancyId = tenancyId;
-        this.tenancyName = requireText(tenancyName, "tenancyName", TENANCY_NAME_MAX_LENGTH);
+        this.warehouseId = warehouseId;
+        this.warehouseName = requireText(warehouseName, "warehouseName", WAREHOUSE_NAME_MAX_LENGTH);
     }
 
     private static String requireText(String value, String field, int maxLength) {
