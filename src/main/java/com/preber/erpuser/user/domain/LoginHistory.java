@@ -7,14 +7,14 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
-import java.util.Objects;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * 로그인 이력. 생성 후 변경하지 않는다.
+ * 로그인 이력 생성 후 변경X
+ * ip와 User-Agent는 요청 헤더에서 온 값이므로 예외를 던지지 않고 컬럼 길이에 맞게 정리해 저장
  */
 @Getter
 @Entity
@@ -43,19 +43,25 @@ public class LoginHistory {
 
     @Builder
     private LoginHistory(Long userId, Instant loggedInAt, String ipAddress, String userAgent) {
-        this.userId = Objects.requireNonNull(userId, "userId must not be null");
-        this.loggedInAt = Objects.requireNonNull(loggedInAt, "loggedInAt must not be null");
-        if (ipAddress != null && ipAddress.length() > IP_ADDRESS_MAX_LENGTH) {
-            throw new IllegalArgumentException("ipAddress 는 " + IP_ADDRESS_MAX_LENGTH + "자를 넘을 수 없습니다.");
-        }
-        this.ipAddress = ipAddress;
-        this.userAgent = truncate(userAgent, USER_AGENT_MAX_LENGTH);
+        this.userId = userId;
+        this.loggedInAt = loggedInAt;
+        this.ipAddress = discardIfTooLong(ipAddress);
+        this.userAgent = truncate(userAgent);
     }
 
-    private static String truncate(String value, int maxLength) {
-        if (value == null || value.length() <= maxLength) {
-            return value;
+    // IP는 일부만 남기면 의미가 없으므로 길이를 넘으면 폐기
+    private static String discardIfTooLong(String ipAddress) {
+        if (ipAddress == null || ipAddress.length() > IP_ADDRESS_MAX_LENGTH) {
+            return null;
         }
-        return value.substring(0, maxLength);
+        return ipAddress;
+    }
+
+    // User-Agent는 앞부분만으로도 브라우저를 알 수 있으므로 길이에 맞게 자른다.
+    private static String truncate(String userAgent) {
+        if (userAgent == null || userAgent.length() <= USER_AGENT_MAX_LENGTH) {
+            return userAgent;
+        }
+        return userAgent.substring(0, USER_AGENT_MAX_LENGTH);
     }
 }

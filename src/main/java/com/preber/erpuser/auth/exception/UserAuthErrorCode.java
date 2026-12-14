@@ -17,3 +17,4 @@ public enum UserAuthErrorCode implements ErrorCode {
     private final String code;
     private final String message;
 }
+장

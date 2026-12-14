@@ -1,5 +1,7 @@
 package com.preber.erpuser.auth.domain;
 
+import com.preber.erpuser.auth.exception.UserAuthErrorCode;
+import com.preber.erpuser.auth.exception.UserAuthException;
 import com.preber.erpuser.global.entity.BaseCreatedEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -19,8 +21,9 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 /**
- * RTR(Refresh Token Rotation) 리프레시 토큰. 원문이 아니라 SHA-256 hex 해시만 저장한다.
- * expiresAt 은 계열(family) 최초 발급 시각 + 7일이며, 교체 발급 시 그대로 상속한다.
+ * RTR(Refresh Token Rotation) 리프레시 토큰. 원문이 아니라 SHA-256 hex 해시만 저장
+ * expiresAt 은 계열(family) 최초 발급 시각 + 7일
+ * 교체 발급 시 그대로 상속
  */
 @Getter
 @Entity
@@ -31,8 +34,6 @@ import org.hibernate.type.SqlTypes;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class RefreshToken extends BaseCreatedEntity {
 
-    private static final int TOKEN_HASH_LENGTH = 64;
-
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -41,7 +42,7 @@ public class RefreshToken extends BaseCreatedEntity {
     private Long userId;
 
     @JdbcTypeCode(SqlTypes.CHAR) // DDL이 CHAR(64)이므로
-    @Column(name = "token_hash", nullable = false, updatable = false, length = TOKEN_HASH_LENGTH)
+    @Column(name = "token_hash", nullable = false, updatable = false, length = 64)
     private String tokenHash;
 
     @Column(name = "family_id", nullable = false, updatable = false)
@@ -58,22 +59,23 @@ public class RefreshToken extends BaseCreatedEntity {
 
     @Builder
     private RefreshToken(Long userId, String tokenHash, UUID familyId, Instant expiresAt) {
-        this.userId = Objects.requireNonNull(userId, "userId must not be null");
-        this.tokenHash = requireTokenHash(tokenHash);
-        this.familyId = Objects.requireNonNull(familyId, "familyId must not be null");
-        this.expiresAt = Objects.requireNonNull(expiresAt, "expiresAt must not be null");
+        this.userId = userId;
+        this.tokenHash = tokenHash;
+        this.familyId = familyId;
+        this.expiresAt = expiresAt;
     }
 
-    /** 미사용·미폐기·미만료면 사용 가능. */
+    // 토큰 사용 여부 판별 메서드
     public boolean isUsable(Instant now) {
         return !isUsed() && !isRevoked() && !isExpired(now);
     }
 
+    // 토큰 만료 확인 메서드
     public boolean isExpired(Instant now) {
-        Objects.requireNonNull(now, "now must not be null");
         return !now.isBefore(expiresAt);
     }
 
+    // 토큰 사용여부 확인 메서드
     public boolean isUsed() {
         return usedAt != null;
     }
@@ -82,26 +84,22 @@ public class RefreshToken extends BaseCreatedEntity {
         return revokedAt != null;
     }
 
-    /** 교체 발급에 사용됨 표시. 이미 사용된 토큰이면 재사용(탈취 의심)이므로 예외. */
+    // 교체 발급에 쓰였음을 표시하는 메서드
+    // 이미 쓰인 토큰이면 거부
+    // 응답은 INVALID_REFRESH_TOKEN 하나로 통일하고, 유예 10초 판단과 [SECURITY] 로그는 서비스가 담당
     public void markUsed(Instant now) {
         if (isUsed()) {
-            throw new IllegalStateException("이미 사용된 리프레시 토큰입니다. id=" + id);
+            throw new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
         }
-        this.usedAt = Objects.requireNonNull(now, "now must not be null");
+        this.usedAt = now;
     }
 
-    /** 폐기. 이미 폐기된 토큰이면 무시한다. */
+    // 토큰 폐기 메서드
+    // 이미 폐기된 토큰이면 무시
     public void revoke(Instant now) {
         if (isRevoked()) {
             return;
         }
-        this.revokedAt = Objects.requireNonNull(now, "now must not be null");
-    }
-
-    private static String requireTokenHash(String tokenHash) {
-        if (tokenHash == null || tokenHash.length() != TOKEN_HASH_LENGTH) {
-            throw new IllegalArgumentException("tokenHash 는 " + TOKEN_HASH_LENGTH + "자리 SHA-256 hex 여야 합니다.");
-        }
-        return tokenHash;
+        this.revokedAt = now;
     }
 }
