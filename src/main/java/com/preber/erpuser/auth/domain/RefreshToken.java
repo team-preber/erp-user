@@ -15,6 +15,8 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * RTR(Refresh Token Rotation) 리프레시 토큰. 원문이 아니라 SHA-256 hex 해시만 저장한다.
@@ -38,8 +40,8 @@ public class RefreshToken extends BaseCreatedEntity {
     @Column(name = "user_id", nullable = false, updatable = false)
     private Long userId;
 
-    @Column(name = "token_hash", nullable = false, updatable = false, length = TOKEN_HASH_LENGTH,
-            columnDefinition = "CHAR(64)")
+    @JdbcTypeCode(SqlTypes.CHAR) // DDL이 CHAR(64)이므로
+    @Column(name = "token_hash", nullable = false, updatable = false, length = TOKEN_HASH_LENGTH)
     private String tokenHash;
 
     @Column(name = "family_id", nullable = false, updatable = false)

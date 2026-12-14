@@ -16,11 +16,30 @@ java {
 
 repositories {
     mavenCentral()
+    maven{
+        url = uri("https://maven.pkg.github.com/team-preber/erp-common")
+        credentials {
+            username = providers.gradleProperty("gpr.user")
+                .orElse(providers.environmentVariable("GPR_USER"))
+                .orNull
+            password = providers.gradleProperty("gpr.token")
+                .orElse(providers.environmentVariable("GPR_TOKEN")
+                ).orNull
+        }
+    }
 }
+
+val erpCommonVersion = "0.1.0"
+
 
 extra["springCloudVersion"] = "2026.0.0"
 
 dependencies {
+
+    implementation("com.preber:erp-common-web:$erpCommonVersion")
+    implementation("com.preber:erp-common-security:$erpCommonVersion")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.2.1")
+
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
@@ -42,6 +61,9 @@ dependencies {
     testCompileOnly("org.projectlombok:lombok")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testAnnotationProcessor("org.projectlombok:lombok")
+
+    testImplementation("com.preber:erp-common-test-support:$erpCommonVersion")
+    testImplementation(testFixtures("com.preber:erp-common-security:$erpCommonVersion"))
 }
 
 dependencyManagement {
