@@ -20,6 +20,9 @@ eureka:
 erp:
   security:
     issuer: erp-auth
+  jwt:
+    private-key-location: classpath:erp-security-test/test-private.pem
+    public-key-location: classpath:erp-security-test/test-public.pem
 
 logging:
   level:
