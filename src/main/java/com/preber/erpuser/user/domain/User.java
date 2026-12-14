@@ -1,6 +1,8 @@
 package com.preber.erpuser.user.domain;
 
 import com.preber.erpuser.global.entity.BaseTimeEntity;
+import com.preber.erpuser.user.exception.UserErrorCode;
+import com.preber.erpuser.user.exception.UserException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -86,26 +88,27 @@ public class User extends BaseTimeEntity {
         this.status = UserStatus.PENDING;
     }
 
-    /** 이름·직책 변경. */
+    // 이름, 직책 변경 비즈니스 메서드
     public void changeProfile(String name, String position) {
         this.name = requireText(name, "name", NAME_MAX_LENGTH);
         this.position = optionalText(position, "position", POSITION_MAX_LENGTH);
     }
 
-    /** 역할과 소속 변경. 역할이 요구하는 소속 유형과 warehouseId 유무를 함께 검증한다. */
+    // 역할, 소속 변경 비즈니스 메서드
+    // 역할 변경이 요구하는 소속 유형과 warehouseId 유무 검증
     public void changeRoleAndTenancy(Role role, Long warehouseId, String warehouseName) {
         assignRoleAndTenancy(role, warehouseId, warehouseName);
     }
 
-    /** 로그인 성공 기록. INACTIVE 계정은 로그인할 수 없다. */
+    // 로그인 성공 기록 INACTIVE 계정은 로그인 불가능
     public void recordLogin(Instant loggedInAt) {
-        if (!status.canLogin()) {
-            throw new IllegalStateException("비활성화된 계정은 로그인할 수 없습니다. status=" + status);
+        if (status == UserStatus.INACTIVE) {
+            throw new UserException(UserErrorCode.ACCOUNT_INACTIVE);
         }
         this.lastLoginAt = Objects.requireNonNull(loggedInAt, "loggedInAt must not be null");
     }
 
-    /** 첫 비밀번호 변경 완료로 PENDING → ACTIVE. */
+    // 비밀번호 변경으로 인한 계정 활성화 메서드
     public void activate() {
         if (!status.canActivate()) {
             throw new IllegalStateException("PENDING 상태에서만 활성화할 수 있습니다. status=" + status);
@@ -113,10 +116,10 @@ public class User extends BaseTimeEntity {
         transitTo(UserStatus.ACTIVE);
     }
 
-    /** PENDING/ACTIVE → INACTIVE. */
+    // 계정 비활성화 비즈니스 로직
     public void deactivate() {
-        if (!status.canDeactivate()) {
-            throw new IllegalStateException("이미 비활성화된 계정입니다. status=" + status);
+        if (status == UserStatus.INACTIVE) {
+            throw new UserException(UserErrorCode.ACCOUNT_INACTIVE);
         }
         transitTo(UserStatus.INACTIVE);
     }

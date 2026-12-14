@@ -12,8 +12,10 @@ public enum UserErrorCode implements ErrorCode {
     USER_NOT_FOUND(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다."),
     // 403 FORBIDDEN
     ACCOUNT_INACTIVE(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "비활성화 된 계정입니다. 관리자에게 문의해주세요"),
-    //
-    ROLE_TENANCY_MISMATCH(HttpStatus.BAD_REQUEST, "ROLE_TENANCY_MISMATCH", "역할과 소속 창고가 맞지 않습니다.");
+    // 400 BAD_REQUEST
+    ROLE_TENANCY_MISMATCH(HttpStatus.BAD_REQUEST, "ROLE_TENANCY_MISMATCH", "역할과 소속 창고가 맞지 않습니다."),
+    // 409 CONFLICT
+    INVALID_STATUS(HttpStatus.CONFLICT, "INVALID_STATUS","현재 계정 상태에서는 할 수 없는 작업입니다.");
 
     private final HttpStatus status;
     private final String code;
