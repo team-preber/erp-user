@@ -22,7 +22,7 @@ public class RefreshTokenGenerator {
     private final SecureRandom secureRandom = new SecureRandom();
 
     // 256비트 난수를 URL-safe Base64로 변환
-    public String Generate() {
+    public String generate() {
         byte[] bytes = new byte[TOKEN_BYTES];
         secureRandom.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
