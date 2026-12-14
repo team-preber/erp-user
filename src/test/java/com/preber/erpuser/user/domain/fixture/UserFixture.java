@@ -23,7 +23,7 @@ public final class UserFixture {
     public static User branchStaff(String employeeNumber, Long warehouseId) {
         return User.builder()
                 .employeeNumber(employeeNumber)
-                .name("이 지점")
+                .name("이지점")
                 .position("사원")
                 .role(Role.BRANCH_STAFF)
                 .warehouseId(warehouseId)
