@@ -44,3 +44,13 @@ erp:
 
   security:
     issuer: erp-auth
+
+  jwt:
+    issuer: ${erp.security.issuer} #발급 iss와 검증 iss가 어긋나지 않도록 같은 값을 참조
+    audience: erp-api
+    key-id: ${JWT_KEY_ID:erp-auth-1} #JWKS에서 키를 고르는 kid. 키를 바꿀 때 값도 교체
+    private-key-location: ${JWT_PRIVATE_KEY_LOCATION}
+    public-key-location: ${JWT_PUBLIC_KEY_LOCATION}
+    access-token-ttl: 5m #액세스 토큰 유효시간
+    refresh-token-ttl: 7d
+    refresh-reuse-grace: 10s #리프레시 토큰 재사용 허용시간
