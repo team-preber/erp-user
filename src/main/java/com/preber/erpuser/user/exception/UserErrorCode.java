@@ -1,0 +1,21 @@
+package com.preber.erpuser.user.exception;
+
+import com.preber.erpcommon.web.exception.ErrorCode;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+@Getter
+@RequiredArgsConstructor
+public enum UserErrorCode implements ErrorCode {
+    // 404 NOT_FOUND
+    USER_NOT_FOUND(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다."),
+    // 403 FORBIDDEN
+    ACCOUNT_INACTIVE(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "비활성화 된 계정입니다. 관리자에게 문의해주세요"),
+    //
+    ROLE_TENANCY_MISMATCH(HttpStatus.BAD_REQUEST, "ROLE_TENANCY_MISMATCH", "역할과 소속 창고가 맞지 않습니다.");
+
+    private final HttpStatus status;
+    private final String code;
+    private final String message;
+}
