@@ -29,7 +29,7 @@ public class RefreshTokenGenerator {
     }
 
     // SHA-256 hex
-    public String ahs(String rawToken) {
+    public String hash(String rawToken) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashed = digest.digest(rawToken.getBytes(StandardCharsets.UTF_8));
