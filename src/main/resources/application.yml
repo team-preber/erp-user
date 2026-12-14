@@ -20,8 +20,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          public-key-location:
-            file:${JWT_PUBLIC_KEY_PATH:keys/jwt-public.pem}
+          public-key-location: ${erp.jwt.public-key-location}
           audiences: erp-api
 
 server:
@@ -44,6 +43,12 @@ erp:
 
   security:
     issuer: erp-auth
+    permit-paths:
+      - /actuator/health/**
+      - /.well-known/jwks.json
+      - /api/v1/auth/login
+      - /api/v1/auth/refresh
+      - /api/v1/auth/logout
 
   jwt:
     issuer: ${erp.security.issuer} #발급 iss와 검증 iss가 어긋나지 않도록 같은 값을 참조
