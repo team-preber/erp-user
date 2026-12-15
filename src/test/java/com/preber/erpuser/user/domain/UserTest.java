@@ -177,13 +177,23 @@ class UserTest {
         }
 
         @Test
-        @DisplayName("비활성 계정의 비밀번호를 초기화하면 INVALID_STATUS")
-        void rejectsResettingInactiveUser() {
+        @DisplayName("PENDING 계정의 비밀번호를 초기화해도 PENDING을 유지한다")
+        void keepsPendingUserOnReset() {
+            User user = hqStaff("E0001");
+
+            user.markPasswordReset();
+
+            assertThat(user.getStatus()).isEqualTo(UserStatus.PENDING);
+        }
+
+        @Test
+        @DisplayName("비활성 계정의 비밀번호를 초기화해도 INACTIVE를 유지한다")
+        void keepsInactiveUserOnReset() {
             User user = inactiveUser();
 
-            Throwable thrown = catchThrowable(user::markPasswordReset);
+            user.markPasswordReset();
 
-            assertErrorCode(thrown, UserErrorCode.INVALID_STATUS);
+            assertThat(user.getStatus()).isEqualTo(UserStatus.INACTIVE);
         }
     }
 

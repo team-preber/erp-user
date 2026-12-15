@@ -43,7 +43,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 /**
  * 로그인 -> 재발급 -> 로그아웃을 실제 DB(Testcontainers PostgreSQL)까지 거쳐 확인하는 통합 테스트
- * 단위 테스트로는 볼 수 없는 것: 트랜잭션 커밋·롤백(특히 재사용 감지 후 계열 폐기가 남는지),
+ * 단위 테스트로는 볼 수 없는 것: 트랜잭션 커밋, 롤백(특히 재사용 감지 후 계열 폐기가 남는지),
  * 조건부 UPDATE, 쿠키 왕복, 보안 필터 체인
  * 시드 ADMIN 의 초기 비밀번호는 팀에만 공유하므로 쓰지 않고, 테스트마다 사용자를 만들고 지운다.
  */
@@ -205,7 +205,7 @@ class AuthApiIntegrationTest {
         }
 
         @Test
-        @DisplayName("만료·위조된 access token 이 Authorization 헤더에 있어도 재발급된다")
+        @DisplayName("만료, 위조된 access token 이 Authorization 헤더에 있어도 재발급된다")
         void ignoresInvalidAccessTokenHeader() {
             String first = loginAndGetRefreshToken();
 

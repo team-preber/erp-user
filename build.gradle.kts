@@ -32,6 +32,10 @@ repositories {
 // 0.2.0: 응답 Instant를 Asia/Seoul 오프셋 문자열로 직렬화, 테스트 컨테이너 ICU ko-KR 정렬
 val erpCommonVersion = "0.2.0"
 
+// querydsl-jpa 버전과 JPAQueryFactory 빈은 erp-common-querydsl이 관리한다.
+// annotationProcessor는 전이되지 않으므로 apt만 직접 선언한다. querydsl-apt는 7.8이 최신이다(querydsl-jpa는 7.8.2).
+val querydslAptVersion = "7.8"
+
 
 extra["springCloudVersion"] = "2026.0.0"
 
@@ -39,6 +43,7 @@ dependencies {
 
     implementation("com.preber:erp-common-web:$erpCommonVersion")
     implementation("com.preber:erp-common-security:$erpCommonVersion")
+    implementation("com.preber:erp-common-querydsl:$erpCommonVersion")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.2.1")
 
     implementation("org.springframework.boot:spring-boot-starter-actuator")
@@ -48,9 +53,12 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation("org.springframework.cloud:spring-cloud-starter-netflix-eureka-client")
+    implementation("org.springframework.cloud:spring-cloud-starter-openfeign")
     compileOnly("org.projectlombok:lombok")
     runtimeOnly("org.postgresql:postgresql")
     annotationProcessor("org.projectlombok:lombok")
+    annotationProcessor("io.github.openfeign.querydsl:querydsl-apt:$querydslAptVersion:jpa")
+    annotationProcessor("jakarta.persistence:jakarta.persistence-api")
     testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
     testImplementation("org.springframework.boot:spring-boot-starter-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")
