@@ -16,6 +16,15 @@ spring:
   flyway:
     enabled: true
 
+  cloud:
+    openfeign:
+      client:
+        config:
+          # Inventory 창고 조회. 사용자 등록·수정 요청 안에서 부르므로 오래 기다리지 않는다.
+          inventory-warehouse:
+            connect-timeout: 2000
+            read-timeout: 3000
+
   security:
     oauth2:
       resourceserver:
@@ -62,6 +71,11 @@ erp:
     access-token-ttl: 5m #액세스 토큰 유효시간
     refresh-token-ttl: 7d
     refresh-reuse-grace: 10s #리프레시 토큰 재사용 허용시간
+
+  # 다른 서비스 호출 주소. 서비스 디스커버리를 쓰기 전까지 주소를 직접 사용
+  clients:
+    inventory:
+      url: ${INVENTORY_URL:http://localhost:8083}
 
   auth:
     refresh-cookie:
