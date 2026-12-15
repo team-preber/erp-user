@@ -8,6 +8,7 @@ import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
+import com.preber.erpuser.user.api.dto.request.UpdateUserRequest;
 import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
 import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
@@ -15,6 +16,7 @@ import com.preber.erpuser.user.api.dto.response.UserDetailResponse;
 import com.preber.erpuser.user.api.dto.response.UserSummaryResponse;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.User;
+import com.preber.erpuser.user.domain.UserStatus;
 import com.preber.erpuser.user.domain.repository.LoginHistoryRepository;
 import com.preber.erpuser.user.domain.repository.UserRepository;
 import com.preber.erpuser.user.domain.repository.UserSortField;
@@ -23,6 +25,7 @@ import com.preber.erpuser.user.exception.UserException;
 import com.preber.erpuser.user.infra.warehouse.BranchWarehouseVerifier;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
@@ -69,11 +72,7 @@ public class AdminUserService {
      * 비밀번호 변경 시각은 자격 증명에서 읽는다.
      */
     public UserDetailResponse getUser(Long userId) {
-        User user = findUser(userId);
-        Instant passwordChangedAt = userCredentialRepository.findById(userId)
-                .map(UserCredential::getPasswordChangedAt)
-                .orElse(null);
-        return UserDetailResponse.of(user, passwordChangedAt);
+        return toDetail(findUser(userId));
     }
 
     /**
@@ -120,6 +119,77 @@ public class AdminUserService {
                 .build());
 
         return CreateUserResponse.of(user, temporaryPassword);
+    }
+
+    /**
+     * US-07 사용자 수정. 보낸 필드만 바꾼다.
+     * 1. 수정 후 역할과 소속 창고를 정한다. 지점 역할인데 창고를 보내지 않으면 지금 소속 지점을 유지
+     * 2. 마지막 활성 ADMIN을 ADMIN이 아닌 역할로 바꾸면 거부 (409 LAST_ADMIN)
+     * 3. 소속 지점이 바뀔 때만 Inventory에서 활성 지점 창고인지 확인하고 창고명을 다시 스냅샷 (400 INVALID_TENANCY, 503)
+     * 4. 바뀐 역할과 소속은 대상자의 Access Token 재발급(AU-02) 때 반영되므로 토큰은 폐기하지 않는다.
+     */
+    @Transactional
+    public UserDetailResponse update(Long userId, UpdateUserRequest request) {
+        User user = findUser(userId);
+
+        Role role = request.role() == null ? user.getRole() : request.role();
+        Long warehouseId = resolveWarehouseId(user, role, request.warehouseId());
+        validateNotLastAdmin(user, role);
+        String warehouseName = resolveWarehouseNameOnUpdate(user, role, warehouseId);
+        user.changeRoleAndTenancy(role, warehouseId, warehouseName);
+
+        String name = request.name() == null ? user.getName() : request.name();
+        String position = resolvePosition(user, request.position());
+        user.changeProfile(name, position);
+
+        // updatedAt을 응답에 담기 위해 바로 반영
+        userRepository.flush();
+        return toDetail(user);
+    }
+
+    private UserDetailResponse toDetail(User user) {
+        Instant passwordChangedAt = userCredentialRepository.findById(user.getId())
+                .map(UserCredential::getPasswordChangedAt)
+                .orElse(null);
+        return UserDetailResponse.of(user, passwordChangedAt);
+    }
+
+    // 본사 역할은 창고 없음 (보낸 값이 있으면 그대로 두어 ROLE_TENANCY_MISMATCH로 거부)
+    // 지점 역할은 보낸 창고, 없으면 지금 소속 지점 (본사에서 바꾸는 경우는 null이라 ROLE_TENANCY_MISMATCH)
+    private Long resolveWarehouseId(User user, Role role, Long requestedWarehouseId) {
+        if (requestedWarehouseId != null || role.isHq()) {
+            return requestedWarehouseId;
+        }
+        return user.getWarehouseId();
+    }
+
+    // 활성 ADMIN이 ADMIN 역할을 잃으면 남는 활성 ADMIN이 있어야 한다. INACTIVE ADMIN은 이미 세지 않으므로 검사하지 않는다.
+    private void validateNotLastAdmin(User user, Role newRole) {
+        boolean losesAdmin = user.getRole() == Role.ADMIN && newRole != Role.ADMIN;
+        if (!losesAdmin || user.getStatus() == UserStatus.INACTIVE) {
+            return;
+        }
+        if (userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE) <= 1) {
+            throw new UserException(UserErrorCode.LAST_ADMIN);
+        }
+    }
+
+    // 역할과 창고 조합을 먼저 확인해 잘못된 요청은 Inventory를 부르지 않음
+    // 소속 지점이 그대로면 기존 스냅샷을 유지
+    private String resolveWarehouseNameOnUpdate(User user, Role role, Long warehouseId) {
+        boolean sameBranch = role.isBranch() && Objects.equals(warehouseId, user.getWarehouseId());
+        if (sameBranch) {
+            return user.getWarehouseName();
+        }
+        return resolveWarehouseName(role, warehouseId);
+    }
+
+    // null이면 유지, 빈 문자열이면 직책을 지움
+    private String resolvePosition(User user, String requestedPosition) {
+        if (requestedPosition == null) {
+            return user.getPosition();
+        }
+        return requestedPosition.isEmpty() ? null : requestedPosition;
     }
 
     private User findUser(Long userId) {

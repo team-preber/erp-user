@@ -15,6 +15,7 @@ import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
+import com.preber.erpuser.user.api.dto.request.UpdateUserRequest;
 import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
 import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
@@ -90,6 +91,19 @@ class AdminUserServiceTest {
                 .name("김본사")
                 .role(Role.HQ_STAFF)
                 .warehouseName("본사")
+                .build();
+        ReflectionTestUtils.setField(user, "id", id);
+        return user;
+    }
+
+    private static User savedUser(Long id, Role role, Long warehouseId, String warehouseName) {
+        User user = User.builder()
+                .employeeNumber("E" + id)
+                .name("이직원")
+                .position("사원")
+                .role(role)
+                .warehouseId(warehouseId)
+                .warehouseName(warehouseName)
                 .build();
         ReflectionTestUtils.setField(user, "id", id);
         return user;
@@ -376,6 +390,202 @@ class AdminUserServiceTest {
             assertUserException(catchThrowable(() -> adminUserService.getLoginHistories(99L, null)),
                     UserErrorCode.USER_NOT_FOUND);
             then(loginHistoryRepository).shouldHaveNoInteractions();
+        }
+    }
+
+    @Nested
+    @DisplayName("US-07 사용자 수정")
+    class Update {
+
+        private static final Long USER_ID = 31L;
+        private static final Long OTHER_WAREHOUSE_ID = 103L;
+
+        private User givenUser(Role role, Long warehouseId, String warehouseName) {
+            User user = savedUser(USER_ID, role, warehouseId, warehouseName);
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+            return user;
+        }
+
+        private void givenWarehouse(Long warehouseId, String name) {
+            given(branchWarehouseVerifier.verify(warehouseId))
+                    .willReturn(new InventoryWarehouse(warehouseId, name, "BRANCH", true));
+        }
+
+        private UserDetailResponse update(UpdateUserRequest request) {
+            return adminUserService.update(USER_ID, request);
+        }
+
+        @Test
+        @DisplayName("빈 요청이면 아무것도 바꾸지 않고 Inventory도 부르지 않는다")
+        void keepsEverythingOnEmptyRequest() {
+            givenUser(Role.BRANCH_STAFF, WAREHOUSE_ID, "강남 지점");
+
+            UserDetailResponse response = update(new UpdateUserRequest(null, null, null, null));
+
+            assertThat(response.name()).isEqualTo("이직원");
+            assertThat(response.position()).isEqualTo("사원");
+            assertThat(response.role()).isEqualTo(Role.BRANCH_STAFF);
+            assertThat(response.warehouseId()).isEqualTo(WAREHOUSE_ID);
+            assertThat(response.warehouseName()).isEqualTo("강남 지점");
+            then(branchWarehouseVerifier).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("이름과 직책만 바꾸고, 빈 직책은 지운다")
+        void changesNameAndClearsPosition() {
+            givenUser(Role.HQ_STAFF, null, "본사");
+
+            UserDetailResponse response = update(new UpdateUserRequest("김수정", null, null, ""));
+
+            assertThat(response.name()).isEqualTo("김수정");
+            assertThat(response.position()).isNull();
+            assertThat(response.role()).isEqualTo(Role.HQ_STAFF);
+        }
+
+        @Test
+        @DisplayName("지점 역할끼리 바꾸면서 창고를 생략하면 소속 지점과 창고명을 유지하고 Inventory를 부르지 않는다")
+        void keepsBranchWhenRoleChangesWithinBranch() {
+            givenUser(Role.BRANCH_STAFF, WAREHOUSE_ID, "강남 지점");
+
+            UserDetailResponse response = update(new UpdateUserRequest(null, Role.BRANCH_MANAGER, null, "과장"));
+
+            assertThat(response.role()).isEqualTo(Role.BRANCH_MANAGER);
+            assertThat(response.warehouseId()).isEqualTo(WAREHOUSE_ID);
+            assertThat(response.warehouseName()).isEqualTo("강남 지점");
+            assertThat(response.position()).isEqualTo("과장");
+            then(branchWarehouseVerifier).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("소속 지점을 바꾸면 Inventory에서 확인한 창고명으로 다시 스냅샷한다")
+        void verifiesNewBranch() {
+            givenUser(Role.BRANCH_STAFF, WAREHOUSE_ID, "강남 지점");
+            givenWarehouse(OTHER_WAREHOUSE_ID, "잠실 지점");
+
+            UserDetailResponse response = update(new UpdateUserRequest(null, null, OTHER_WAREHOUSE_ID, null));
+
+            assertThat(response.warehouseId()).isEqualTo(OTHER_WAREHOUSE_ID);
+            assertThat(response.warehouseName()).isEqualTo("잠실 지점");
+        }
+
+        @Test
+        @DisplayName("본사 역할에서 지점 역할로 바꾸면 창고를 확인하고 소속 유형도 지점이 된다")
+        void changesHqToBranch() {
+            givenUser(Role.HQ_STAFF, null, "본사");
+            givenWarehouse(WAREHOUSE_ID, "강남 지점");
+
+            UserDetailResponse response = update(new UpdateUserRequest(null, Role.BRANCH_MANAGER, WAREHOUSE_ID, null));
+
+            assertThat(response.tenancyType()).isEqualTo(TenancyType.BRANCH);
+            assertThat(response.warehouseId()).isEqualTo(WAREHOUSE_ID);
+            assertThat(response.warehouseName()).isEqualTo("강남 지점");
+        }
+
+        @Test
+        @DisplayName("지점 역할에서 본사 역할로 바꾸면 창고 없이 소속 '본사'가 된다")
+        void changesBranchToHq() {
+            givenUser(Role.BRANCH_MANAGER, WAREHOUSE_ID, "강남 지점");
+
+            UserDetailResponse response = update(new UpdateUserRequest(null, Role.HQ_MANAGER, null, null));
+
+            assertThat(response.tenancyType()).isEqualTo(TenancyType.HQ);
+            assertThat(response.warehouseId()).isNull();
+            assertThat(response.warehouseName()).isEqualTo("본사");
+            then(branchWarehouseVerifier).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("본사 역할에서 지점 역할로 바꾸면서 창고를 생략하면 ROLE_TENANCY_MISMATCH")
+        void rejectsHqToBranchWithoutWarehouse() {
+            User user = givenUser(Role.HQ_STAFF, null, "본사");
+
+            Throwable thrown = catchThrowable(() -> update(new UpdateUserRequest(null, Role.BRANCH_STAFF, null, null)));
+
+            assertUserException(thrown, UserErrorCode.ROLE_TENANCY_MISMATCH);
+            assertThat(user.getRole()).isEqualTo(Role.HQ_STAFF);
+            then(branchWarehouseVerifier).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("본사 역할에 창고를 보내면 Inventory를 부르지 않고 ROLE_TENANCY_MISMATCH")
+        void rejectsHqRoleWithWarehouse() {
+            givenUser(Role.BRANCH_STAFF, WAREHOUSE_ID, "강남 지점");
+
+            Throwable thrown = catchThrowable(() -> update(new UpdateUserRequest(null, Role.HQ_STAFF, WAREHOUSE_ID, null)));
+
+            assertUserException(thrown, UserErrorCode.ROLE_TENANCY_MISMATCH);
+            then(branchWarehouseVerifier).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("새 창고 확인에 실패하면 아무것도 바꾸지 않는다")
+        void keepsUserWhenWarehouseInvalid() {
+            User user = givenUser(Role.BRANCH_STAFF, WAREHOUSE_ID, "강남 지점");
+            given(branchWarehouseVerifier.verify(OTHER_WAREHOUSE_ID))
+                    .willThrow(new UserException(UserErrorCode.INVALID_TENANCY));
+
+            Throwable thrown = catchThrowable(() -> update(new UpdateUserRequest("김수정", null, OTHER_WAREHOUSE_ID, null)));
+
+            assertUserException(thrown, UserErrorCode.INVALID_TENANCY);
+            assertThat(user.getWarehouseId()).isEqualTo(WAREHOUSE_ID);
+            assertThat(user.getName()).isEqualTo("이직원");
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.empty());
+
+            assertUserException(catchThrowable(() -> update(new UpdateUserRequest("김수정", null, null, null))),
+                    UserErrorCode.USER_NOT_FOUND);
+        }
+
+        @Nested
+        @DisplayName("마지막 활성 ADMIN 보호")
+        class LastAdmin {
+
+            @Test
+            @DisplayName("마지막 활성 ADMIN을 다른 역할로 바꾸면 LAST_ADMIN이고 역할을 유지한다")
+            void rejectsDemotingLastAdmin() {
+                User admin = givenUser(Role.ADMIN, null, "본사");
+                given(userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE)).willReturn(1L);
+
+                Throwable thrown = catchThrowable(() -> update(new UpdateUserRequest(null, Role.HQ_MANAGER, null, null)));
+
+                assertUserException(thrown, UserErrorCode.LAST_ADMIN);
+                assertThat(admin.getRole()).isEqualTo(Role.ADMIN);
+            }
+
+            @Test
+            @DisplayName("다른 활성 ADMIN이 있으면 역할을 바꿀 수 있다")
+            void allowsDemotingWhenAnotherAdminExists() {
+                givenUser(Role.ADMIN, null, "본사");
+                given(userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE)).willReturn(2L);
+
+                assertThat(update(new UpdateUserRequest(null, Role.HQ_MANAGER, null, null)).role())
+                        .isEqualTo(Role.HQ_MANAGER);
+            }
+
+            @Test
+            @DisplayName("비활성 ADMIN은 활성 ADMIN 수에 들지 않으므로 세지 않고 바꿀 수 있다")
+            void allowsDemotingInactiveAdmin() {
+                User admin = givenUser(Role.ADMIN, null, "본사");
+                admin.deactivate();
+
+                assertThat(update(new UpdateUserRequest(null, Role.HQ_STAFF, null, null)).role())
+                        .isEqualTo(Role.HQ_STAFF);
+                then(userRepository).should(never()).countByRoleAndStatusNot(any(), any());
+            }
+
+            @Test
+            @DisplayName("ADMIN 역할을 유지하는 수정은 세지 않는다")
+            void doesNotCountWhenStillAdmin() {
+                givenUser(Role.ADMIN, null, "본사");
+
+                update(new UpdateUserRequest("관리자2", Role.ADMIN, null, null));
+
+                then(userRepository).should(never()).countByRoleAndStatusNot(any(), any());
+            }
         }
     }
 }
