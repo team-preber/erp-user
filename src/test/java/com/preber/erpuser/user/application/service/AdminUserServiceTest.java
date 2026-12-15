@@ -7,20 +7,35 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.never;
 
+import com.preber.erpcommon.web.exception.CommonErrorCode;
+import com.preber.erpcommon.web.exception.CommonException;
+import com.preber.erpcommon.web.request.SortSpec;
+import com.preber.erpcommon.web.response.PageResponse;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
+import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
+import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
+import com.preber.erpuser.user.api.dto.response.UserDetailResponse;
+import com.preber.erpuser.user.api.dto.response.UserSummaryResponse;
+import com.preber.erpuser.user.domain.LoginHistory;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.TenancyType;
 import com.preber.erpuser.user.domain.User;
 import com.preber.erpuser.user.domain.UserStatus;
+import com.preber.erpuser.user.domain.repository.LoginHistoryRepository;
 import com.preber.erpuser.user.domain.repository.UserRepository;
+import com.preber.erpuser.user.domain.repository.UserSearchCondition;
+import com.preber.erpuser.user.domain.repository.UserSortField;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import com.preber.erpuser.user.infra.warehouse.BranchWarehouseVerifier;
 import com.preber.erpuser.user.infra.warehouse.InventoryWarehouse;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -30,6 +45,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -50,6 +70,8 @@ class AdminUserServiceTest {
     @Mock
     private UserCredentialRepository userCredentialRepository;
     @Mock
+    private LoginHistoryRepository loginHistoryRepository;
+    @Mock
     private BranchWarehouseVerifier branchWarehouseVerifier;
     @Mock
     private TemporaryPasswordGenerator temporaryPasswordGenerator;
@@ -58,8 +80,19 @@ class AdminUserServiceTest {
 
     @BeforeEach
     void setUp() {
-        adminUserService = new AdminUserService(userRepository, userCredentialRepository,
+        adminUserService = new AdminUserService(userRepository, userCredentialRepository, loginHistoryRepository,
                 branchWarehouseVerifier, temporaryPasswordGenerator, passwordEncoder);
+    }
+
+    private static User savedUser(Long id, String employeeNumber) {
+        User user = User.builder()
+                .employeeNumber(employeeNumber)
+                .name("김본사")
+                .role(Role.HQ_STAFF)
+                .warehouseName("본사")
+                .build();
+        ReflectionTestUtils.setField(user, "id", id);
+        return user;
     }
 
     private static UserException assertUserException(Throwable thrown, UserErrorCode errorCode) {
@@ -197,6 +230,152 @@ class AdminUserServiceTest {
             assertUserException(thrown, UserErrorCode.INVALID_TENANCY);
             then(userRepository).should(never()).saveAndFlush(any());
             then(userCredentialRepository).shouldHaveNoInteractions();
+        }
+    }
+
+    @Nested
+    @DisplayName("US-03 사용자 목록")
+    class Search {
+
+        private static UserSearchRequest request(String sort, Integer page, Integer size) {
+            return new UserSearchRequest("BR", Role.BRANCH_STAFF, TenancyType.BRANCH, WAREHOUSE_ID,
+                    UserStatus.ACTIVE, page, size, sort);
+        }
+
+        @SuppressWarnings("unchecked")
+        private ArgumentCaptor<SortSpec<UserSortField>> sortCaptor() {
+            return ArgumentCaptor.forClass(SortSpec.class);
+        }
+
+        @Test
+        @DisplayName("검색 조건과 페이지를 넘기고, 결과를 PageResponse로 감싼다")
+        void searchesWithConditionAndPage() {
+            User found = savedUser(12L, "BR001");
+            given(userRepository.search(any(), any(), any()))
+                    .willAnswer(invocation -> new PageImpl<>(List.of(found), invocation.getArgument(2, Pageable.class), 11));
+
+            PageResponse<UserSummaryResponse> response = adminUserService.search(request("name,asc", 1, 10));
+
+            ArgumentCaptor<UserSearchCondition> condition = ArgumentCaptor.forClass(UserSearchCondition.class);
+            ArgumentCaptor<SortSpec<UserSortField>> sort = sortCaptor();
+            ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
+            then(userRepository).should().search(condition.capture(), sort.capture(), pageable.capture());
+            assertThat(condition.getValue()).isEqualTo(new UserSearchCondition(
+                    "BR", Role.BRANCH_STAFF, TenancyType.BRANCH, WAREHOUSE_ID, UserStatus.ACTIVE));
+            assertThat(sort.getValue()).isEqualTo(new SortSpec<>(UserSortField.NAME, Sort.Direction.ASC));
+            assertThat(pageable.getValue()).isEqualTo(PageRequest.of(1, 10));
+
+            assertThat(response.getContent()).extracting(UserSummaryResponse::employeeNumber).containsExactly("BR001");
+            assertThat(response.getTotalElements()).isEqualTo(11);
+            assertThat(response.isHasNext()).isFalse();
+        }
+
+        @Test
+        @DisplayName("sort, page, size를 생략하면 최근 등록 순, 0페이지, 10건")
+        void appliesDefaults() {
+            given(userRepository.search(any(), any(), any())).willReturn(new PageImpl<>(List.of()));
+
+            adminUserService.search(request(null, null, null));
+
+            ArgumentCaptor<SortSpec<UserSortField>> sort = sortCaptor();
+            ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
+            then(userRepository).should().search(any(), sort.capture(), pageable.capture());
+            assertThat(sort.getValue()).isEqualTo(new SortSpec<>(UserSortField.CREATED_AT, Sort.Direction.DESC));
+            assertThat(pageable.getValue()).isEqualTo(PageRequest.of(0, 10));
+        }
+
+        @Test
+        @DisplayName("허용하지 않는 정렬 필드면 조회하지 않고 SORT_NOT_ALLOWED")
+        void rejectsUnknownSortField() {
+            Throwable thrown = catchThrowable(() -> adminUserService.search(request("status,asc", null, null)));
+
+            assertThat(thrown).isInstanceOfSatisfying(CommonException.class,
+                    exception -> assertThat(exception.getErrorCode()).isEqualTo(CommonErrorCode.SORT_NOT_ALLOWED));
+            then(userRepository).shouldHaveNoInteractions();
+        }
+    }
+
+    @Nested
+    @DisplayName("US-05 사용자 상세")
+    class GetUser {
+
+        @Test
+        @DisplayName("사용자 정보와 자격 증명의 비밀번호 변경 시각을 함께 돌려준다")
+        void returnsDetailWithPasswordChangedAt() {
+            Instant changedAt = Instant.parse("2026-12-01T00:05:00Z");
+            UserCredential credential = UserCredential.builder().userId(12L).passwordHash("hash").build();
+            credential.changePassword("new-hash", changedAt);
+            given(userRepository.findById(12L)).willReturn(Optional.of(savedUser(12L, "HQ001")));
+            given(userCredentialRepository.findById(12L)).willReturn(Optional.of(credential));
+
+            UserDetailResponse response = adminUserService.getUser(12L);
+
+            assertThat(response.id()).isEqualTo(12L);
+            assertThat(response.employeeNumber()).isEqualTo("HQ001");
+            assertThat(response.passwordChangedAt()).isEqualTo(changedAt);
+        }
+
+        @Test
+        @DisplayName("비밀번호를 바꾼 적이 없으면 passwordChangedAt은 null")
+        void returnsNullPasswordChangedAtWhenNeverChanged() {
+            given(userRepository.findById(12L)).willReturn(Optional.of(savedUser(12L, "HQ001")));
+            given(userCredentialRepository.findById(12L)).willReturn(Optional.of(
+                    UserCredential.builder().userId(12L).passwordHash("hash").build()));
+
+            assertThat(adminUserService.getUser(12L).passwordChangedAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.findById(99L)).willReturn(Optional.empty());
+
+            assertUserException(catchThrowable(() -> adminUserService.getUser(99L)), UserErrorCode.USER_NOT_FOUND);
+        }
+    }
+
+    @Nested
+    @DisplayName("US-06 사용자 로그인 기록")
+    class GetLoginHistories {
+
+        private final LoginHistory history = LoginHistory.builder()
+                .userId(12L)
+                .loggedInAt(Instant.parse("2026-12-09T23:55:00Z"))
+                .ipAddress("203.0.113.10")
+                .userAgent("Mozilla/5.0")
+                .build();
+
+        @Test
+        @DisplayName("요청한 개수만큼 최신순 기록을 돌려준다")
+        void returnsLatestHistories() {
+            given(userRepository.existsById(12L)).willReturn(true);
+            given(loginHistoryRepository.findByUserIdOrderByLoggedInAtDescIdDesc(12L, Limit.of(20)))
+                    .willReturn(List.of(history));
+
+            List<LoginHistoryResponse> response = adminUserService.getLoginHistories(12L, 20);
+
+            assertThat(response).containsExactly(new LoginHistoryResponse(
+                    Instant.parse("2026-12-09T23:55:00Z"), "203.0.113.10", "Mozilla/5.0"));
+        }
+
+        @Test
+        @DisplayName("size를 생략하면 5건")
+        void defaultsToFive() {
+            given(userRepository.existsById(12L)).willReturn(true);
+            given(loginHistoryRepository.findByUserIdOrderByLoggedInAtDescIdDesc(12L, Limit.of(5)))
+                    .willReturn(List.of());
+
+            assertThat(adminUserService.getLoginHistories(12L, null)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 기록을 조회하지 않고 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.existsById(99L)).willReturn(false);
+
+            assertUserException(catchThrowable(() -> adminUserService.getLoginHistories(99L, null)),
+                    UserErrorCode.USER_NOT_FOUND);
+            then(loginHistoryRepository).shouldHaveNoInteractions();
         }
     }
 }

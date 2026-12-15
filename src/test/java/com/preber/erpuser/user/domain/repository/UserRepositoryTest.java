@@ -5,6 +5,7 @@ import static com.preber.erpuser.user.domain.fixture.UserFixture.hqStaff;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.preber.erpcommon.querydsl.autoconfigure.ErpQuerydslAutoConfiguration;
 import com.preber.erpcommon.testsupport.container.EnablePostgresTestContainer;
 import com.preber.erpuser.global.config.JpaAuditingConfig;
 import com.preber.erpuser.user.domain.Role;
@@ -15,6 +16,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
@@ -28,6 +30,7 @@ import org.springframework.test.context.ActiveProfiles;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnablePostgresTestContainer
+@ImportAutoConfiguration(ErpQuerydslAutoConfiguration.class)
 @Import(JpaAuditingConfig.class)
 @ActiveProfiles("test")
 class UserRepositoryTest {

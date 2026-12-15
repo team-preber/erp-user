@@ -1,18 +1,31 @@
 package com.preber.erpuser.user.application.service;
 
+import com.preber.erpcommon.web.request.PageRequestFactory;
+import com.preber.erpcommon.web.request.SortParser;
+import com.preber.erpcommon.web.request.SortSpec;
+import com.preber.erpcommon.web.response.PageResponse;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
+import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
+import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
+import com.preber.erpuser.user.api.dto.response.UserDetailResponse;
+import com.preber.erpuser.user.api.dto.response.UserSummaryResponse;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.User;
+import com.preber.erpuser.user.domain.repository.LoginHistoryRepository;
 import com.preber.erpuser.user.domain.repository.UserRepository;
+import com.preber.erpuser.user.domain.repository.UserSortField;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import com.preber.erpuser.user.infra.warehouse.BranchWarehouseVerifier;
+import java.time.Instant;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,12 +40,54 @@ public class AdminUserService {
 
     // 본사 역할의 소속 표시명. 시드 ADMIN(V2)과 같은 값
     static final String HQ_WAREHOUSE_NAME = "본사";
+    // US-03 sort를 생략하면 최근 등록 순
+    private static final String DEFAULT_SORT = "createdAt,desc";
+    // US-06 size를 생략하면 5건. 최대값(20) 검증은 컨트롤러가 맡는다.
+    static final int DEFAULT_LOGIN_HISTORY_SIZE = 5;
 
     private final UserRepository userRepository;
     private final UserCredentialRepository userCredentialRepository;
+    private final LoginHistoryRepository loginHistoryRepository;
     private final BranchWarehouseVerifier branchWarehouseVerifier;
     private final TemporaryPasswordGenerator temporaryPasswordGenerator;
     private final PasswordEncoder passwordEncoder;
+
+    /**
+     * US-03 사용자 목록
+     * 허용하지 않는 정렬 필드나 방향은 SortParser가 400 SORT_NOT_ALLOWED로 거부한다.
+     */
+    public PageResponse<UserSummaryResponse> search(UserSearchRequest request) {
+        String sort = request.sort() == null || request.sort().isBlank() ? DEFAULT_SORT : request.sort();
+        SortSpec<UserSortField> sortSpec = SortParser.parse(sort, UserSortField.class, UserSortField.CREATED_AT);
+        return PageResponse.from(userRepository
+                .search(request.toCondition(), sortSpec, PageRequestFactory.of(request.page(), request.size()))
+                .map(UserSummaryResponse::from));
+    }
+
+    /**
+     * US-05 사용자 상세
+     * 비밀번호 변경 시각은 자격 증명에서 읽는다.
+     */
+    public UserDetailResponse getUser(Long userId) {
+        User user = findUser(userId);
+        Instant passwordChangedAt = userCredentialRepository.findById(userId)
+                .map(UserCredential::getPasswordChangedAt)
+                .orElse(null);
+        return UserDetailResponse.of(user, passwordChangedAt);
+    }
+
+    /**
+     * US-06 사용자 로그인 기록 (최신순)
+     */
+    public List<LoginHistoryResponse> getLoginHistories(Long userId, Integer size) {
+        if (!userRepository.existsById(userId)) {
+            throw new UserException(UserErrorCode.USER_NOT_FOUND);
+        }
+        int limit = size == null ? DEFAULT_LOGIN_HISTORY_SIZE : size;
+        return loginHistoryRepository.findByUserIdOrderByLoggedInAtDescIdDesc(userId, Limit.of(limit)).stream()
+                .map(LoginHistoryResponse::from)
+                .toList();
+    }
 
     /**
      * US-04 사용자 등록
@@ -65,6 +120,11 @@ public class AdminUserService {
                 .build());
 
         return CreateUserResponse.of(user, temporaryPassword);
+    }
+
+    private User findUser(Long userId) {
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new UserException(UserErrorCode.USER_NOT_FOUND));
     }
 
     // 본사 역할은 warehouseId 없이 '본사', 지점 역할은 Inventory에서 확인한 창고명
