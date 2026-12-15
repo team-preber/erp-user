@@ -94,7 +94,7 @@ class AdminUserApiIntegrationTest {
                 .build();
         credential.changePassword(credential.getPasswordHash(), Instant.now());
         userCredentialRepository.save(credential);
-        adminToken = accessTokenFrom(login(ADMIN_EMPLOYEE_NUMBER, ADMIN_PASSWORD));
+        adminToken = accessTokenFrom(login(ADMIN_EMPLOYEE_NUMBER, ADMIN_PASSWORD, "ADMIN"));
 
         given(inventoryWarehouseClient.getWarehouse(GANGNAM)).willReturn(
                 new InventoryResponse<>(200, "OK", new InventoryWarehouse(GANGNAM, "강남 지점", "BRANCH", true)));
@@ -113,13 +113,18 @@ class AdminUserApiIntegrationTest {
         jdbcTemplate.update("DELETE FROM users WHERE employee_number LIKE ?", EMPLOYEE_NUMBER_PREFIX + "%");
     }
 
-    private MvcTestResult login(String employeeNumber, String password) {
+    private MvcTestResult login(String employeeNumber, String password, String affiliation) {
         return mvc.post().uri(LOGIN_PATH)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                        {"employeeNumber": "%s", "password": "%s"}
-                        """.formatted(employeeNumber, password))
+                        {"employeeNumber": "%s", "password": "%s", "affiliation": "%s"}
+                        """.formatted(employeeNumber, password, affiliation))
                 .exchange();
+    }
+
+    // 테스트가 등록하는 사용자는 지점 역할이므로 지점 소속으로 로그인한다.
+    private MvcTestResult loginAsBranch(String password) {
+        return login(NEW_EMPLOYEE_NUMBER, password, "BRANCH");
     }
 
     private String bearer() {
@@ -201,7 +206,7 @@ class AdminUserApiIntegrationTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT created_by_user_id FROM users WHERE id = ?", Long.class, created.id())).isEqualTo(adminId);
 
-        MvcTestResult login = login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword());
+        MvcTestResult login = loginAsBranch(created.temporaryPassword());
         assertThat(login).hasStatusOk();
         assertThat(login).bodyJson().extractingPath("$.data.passwordChangeRequired").isEqualTo(true);
 
@@ -250,7 +255,7 @@ class AdminUserApiIntegrationTest {
     @DisplayName("비밀번호를 초기화하면 이전 비밀번호와 Refresh Token은 쓸 수 없고 새 임시 비밀번호로 로그인한다")
     void resetPasswordRevokesTokensAndOldPassword() {
         CreatedUser created = createBranchUser();
-        String refreshToken = refreshTokenFrom(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword()));
+        String refreshToken = refreshTokenFrom(loginAsBranch(created.temporaryPassword()));
 
         MvcTestResult reset = adminPost("/{userId}/reset-password", created.id());
         assertThat(reset).hasStatusOk();
@@ -258,21 +263,21 @@ class AdminUserApiIntegrationTest {
         String newPassword = read(reset, "$.data.temporaryPassword");
 
         assertErrorCode(refresh(refreshToken), HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN");
-        assertErrorCode(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword()), HttpStatus.UNAUTHORIZED,
+        assertErrorCode(loginAsBranch(created.temporaryPassword()), HttpStatus.UNAUTHORIZED,
                 "INVALID_CREDENTIALS");
-        assertThat(login(NEW_EMPLOYEE_NUMBER, newPassword)).hasStatusOk();
+        assertThat(loginAsBranch(newPassword)).hasStatusOk();
     }
 
     @Test
     @DisplayName("비활성화하면 로그인과 재발급이 막히고, 다시 활성화하면 로그인할 수 있다")
     void deactivateBlocksLoginAndActivateRestores() {
         CreatedUser created = createBranchUser();
-        String refreshToken = refreshTokenFrom(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword()));
+        String refreshToken = refreshTokenFrom(loginAsBranch(created.temporaryPassword()));
 
         MvcTestResult deactivated = adminPost("/{userId}/deactivate", created.id());
         assertThat(deactivated).hasStatusOk();
         assertThat(deactivated).bodyJson().extractingPath("$.data.status").isEqualTo("INACTIVE");
-        assertErrorCode(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword()), HttpStatus.FORBIDDEN,
+        assertErrorCode(loginAsBranch(created.temporaryPassword()), HttpStatus.FORBIDDEN,
                 "ACCOUNT_INACTIVE");
         assertThat(refresh(refreshToken)).hasStatus(HttpStatus.UNAUTHORIZED);
         assertErrorCode(adminPost("/{userId}/deactivate", created.id()), HttpStatus.CONFLICT, "INVALID_STATUS");
@@ -280,7 +285,7 @@ class AdminUserApiIntegrationTest {
         MvcTestResult activated = adminPost("/{userId}/activate", created.id());
         assertThat(activated).hasStatusOk();
         assertThat(activated).bodyJson().extractingPath("$.data.status").isEqualTo("PENDING");
-        assertThat(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword())).hasStatusOk();
+        assertThat(loginAsBranch(created.temporaryPassword())).hasStatusOk();
     }
 
     @Test
@@ -294,7 +299,7 @@ class AdminUserApiIntegrationTest {
     @DisplayName("본사 역할 토큰으로는 관리자 API를 호출할 수 없다")
     void rejectsNonAdminToken() {
         CreatedUser created = createBranchUser();
-        String staffToken = accessTokenFrom(login(NEW_EMPLOYEE_NUMBER, created.temporaryPassword()));
+        String staffToken = accessTokenFrom(loginAsBranch(created.temporaryPassword()));
 
         MvcTestResult result = mvc.get().uri(ADMIN_USERS_PATH)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffToken)

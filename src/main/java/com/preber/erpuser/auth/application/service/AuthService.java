@@ -59,15 +59,20 @@ public class AuthService {
 
     /**
      * 1. 사번, 비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
-     * 2. 비활성 계정 거부 (비밀번호가 맞을 때만 ACCOUNT_INACTIVE를 알려줌)
-     * 3. 마지막 로그인 시각, 로그인 기록 저장
-     * 4. access token + 새 계열의 refresh token 발급
+     * 2. 고른 소속과 계정 역할 확인 (AFFILIATION_MISMATCH). 비밀번호를 모르면 계정 구분을 알아낼 수 없도록 비밀번호 확인 뒤에 함
+     * 3. 비활성 계정 거부 (비밀번호가 맞을 때만 ACCOUNT_INACTIVE를 알려줌)
+     * 4. 마지막 로그인 시각, 로그인 기록 저장
+     * 5. access token + 새 계열의 refresh token 발급
+     * 2, 3에서 거절되면 토큰, 로그인 기록, 마지막 로그인 시각을 남기지 않는다.
      */
     @Transactional
     public AuthResult login(LoginRequest request, String ipAddress, String userAgent) {
         User user = userRepository.findByEmployeeNumber(request.employeeNumber()).orElse(null);
         UserCredential credential = findCredential(user);
         verifyPassword(request.password(), credential);
+        if (!request.affiliation().matches(user.getRole())) {
+            throw new UserAuthException(UserAuthErrorCode.AFFILIATION_MISMATCH);
+        }
 
         Instant now = clock.instant();
         // INACTIVE면 ACCOUNT_INACTIVE(403). 변경 감지로 last_login_at이 저장된다.

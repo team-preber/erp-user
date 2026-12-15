@@ -23,6 +23,10 @@ public enum UserAuthErrorCode implements ErrorCode {
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "사번 또는 비밀번호가 올바르지 않습니다."),
 
     // 401 UNAUTHORIZED
+    // 사번, 비밀번호는 맞지만 로그인 화면에서 고른 소속(관리자, 본사, 지점)이 계정 역할과 다름
+    AFFILIATION_MISMATCH(HttpStatus.UNAUTHORIZED, "AFFILIATION_MISMATCH", "선택한 소속과 계정의 소속이 다릅니다."),
+
+    // 401 UNAUTHORIZED
     // refresh 실패(없음, 만료, 폐기, 재사용)모두 이 코드 하나로 통일하여 응답.
     // 재사용 의심은 서버 로그로 기록
     INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "로그인이 만료되었습니다. 다시 로그인해주세요.");

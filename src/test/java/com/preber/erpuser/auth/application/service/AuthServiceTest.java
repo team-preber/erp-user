@@ -19,6 +19,7 @@ import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
+import com.preber.erpuser.auth.domain.LoginAffiliation;
 import com.preber.erpuser.auth.domain.RefreshToken;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -57,6 +59,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
@@ -110,7 +113,7 @@ class AuthServiceTest {
     }
 
     private static LoginRequest loginRequest(String password) {
-        return new LoginRequest(EMPLOYEE_NUMBER, password);
+        return new LoginRequest(EMPLOYEE_NUMBER, password, LoginAffiliation.BRANCH);
     }
 
     private UserCredential credentialWithPassword(String rawPassword) {
@@ -197,6 +200,93 @@ class AuthServiceTest {
             verify(refreshTokenRepository, times(2)).save(captor.capture());
             assertThat(captor.getAllValues().get(0).getFamilyId())
                     .isNotEqualTo(captor.getAllValues().get(1).getFamilyId());
+        }
+    }
+
+    @Nested
+    @DisplayName("로그인 소속 확인")
+    class LoginAffiliationCheck {
+
+        private void givenUser(User loginUser) {
+            given(userRepository.findByEmployeeNumber(EMPLOYEE_NUMBER)).willReturn(Optional.of(loginUser));
+            given(userCredentialRepository.findById(USER_ID)).willReturn(Optional.of(credentialWithPassword(PASSWORD)));
+        }
+
+        private User userWithRole(Role role) {
+            User loginUser = User.builder()
+                    .employeeNumber(EMPLOYEE_NUMBER)
+                    .name("김사원")
+                    .role(role)
+                    .warehouseId(role.isBranch() ? WAREHOUSE_ID : null)
+                    .warehouseName(role.isBranch() ? "강남지점" : "본사")
+                    .build();
+            ReflectionTestUtils.setField(loginUser, "id", USER_ID);
+            return loginUser;
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "ADMIN, ADMIN",
+                "HQ_MANAGER, HQ",
+                "HQ_STAFF, HQ",
+                "BRANCH_MANAGER, BRANCH",
+                "BRANCH_STAFF, BRANCH"
+        })
+        @DisplayName("역할에 맞는 소속을 고르면 로그인된다")
+        void logsInWithMatchingAffiliation(Role role, LoginAffiliation affiliation) {
+            givenUser(userWithRole(role));
+            given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
+
+            AuthResult result = authService.login(new LoginRequest(EMPLOYEE_NUMBER, PASSWORD, affiliation),
+                    IP_ADDRESS, USER_AGENT);
+
+            assertThat(result.response().user().role()).isEqualTo(role);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "ADMIN, HQ",
+                "ADMIN, BRANCH",
+                "HQ_MANAGER, ADMIN",
+                "HQ_STAFF, BRANCH",
+                "BRANCH_MANAGER, HQ",
+                "BRANCH_STAFF, ADMIN"
+        })
+        @DisplayName("고른 소속이 역할과 다르면 AFFILIATION_MISMATCH이고 토큰, 로그인 기록, 마지막 로그인 시각을 남기지 않는다")
+        void rejectsMismatchedAffiliation(Role role, LoginAffiliation affiliation) {
+            User loginUser = userWithRole(role);
+            givenUser(loginUser);
+
+            Throwable thrown = catchThrowable(() -> authService.login(
+                    new LoginRequest(EMPLOYEE_NUMBER, PASSWORD, affiliation), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserAuthErrorCode.AFFILIATION_MISMATCH);
+            assertThat(loginUser.getLastLoginAt()).isNull();
+            verifyNoInteractions(loginHistoryRepository, refreshTokenRepository, accessTokenIssuer);
+        }
+
+        @Test
+        @DisplayName("비밀번호가 틀리면 소속이 달라도 INVALID_CREDENTIALS (계정 구분을 알리지 않음)")
+        void hidesAffiliationOnWrongPassword() {
+            givenUser(userWithRole(Role.ADMIN));
+
+            Throwable thrown = catchThrowable(() -> authService.login(
+                    new LoginRequest(EMPLOYEE_NUMBER, "wrong-password", LoginAffiliation.BRANCH), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserAuthErrorCode.INVALID_CREDENTIALS);
+        }
+
+        @Test
+        @DisplayName("비활성 계정이어도 소속이 다르면 소속 오류를 먼저 알린다")
+        void checksAffiliationBeforeInactive() {
+            User loginUser = userWithRole(Role.HQ_STAFF);
+            loginUser.deactivate();
+            givenUser(loginUser);
+
+            Throwable thrown = catchThrowable(() -> authService.login(
+                    new LoginRequest(EMPLOYEE_NUMBER, PASSWORD, LoginAffiliation.BRANCH), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserAuthErrorCode.AFFILIATION_MISMATCH);
         }
     }
 
