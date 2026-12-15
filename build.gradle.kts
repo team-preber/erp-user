@@ -29,7 +29,8 @@ repositories {
     }
 }
 
-val erpCommonVersion = "0.1.0"
+// 0.2.0: 응답 Instant를 Asia/Seoul 오프셋 문자열로 직렬화, 테스트 컨테이너 ICU ko-KR 정렬
+val erpCommonVersion = "0.2.0"
 
 
 extra["springCloudVersion"] = "2026.0.0"

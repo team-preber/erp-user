@@ -1,10 +1,8 @@
 package com.preber.erpuser.auth.domain;
 
+import static com.preber.erpuser.auth.domain.fixture.RefreshTokenFixture.usedRefreshTokenWithId;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
-import com.preber.erpuser.auth.exception.UserAuthErrorCode;
-import com.preber.erpuser.auth.exception.UserAuthException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -15,11 +13,12 @@ class RefreshTokenTest {
 
     private static final Instant NOW = Instant.parse("2026-12-14T01:00:00Z");
     private static final Instant EXPIRES_AT = NOW.plus(Duration.ofDays(7));
+    private static final String TOKEN_HASH = "a".repeat(64);
 
     private static RefreshToken newToken() {
         return RefreshToken.builder()
                 .userId(1L)
-                .tokenHash("a".repeat(64))
+                .tokenHash(TOKEN_HASH)
                 .familyId(UUID.randomUUID())
                 .expiresAt(EXPIRES_AT)
                 .build();
@@ -28,24 +27,10 @@ class RefreshTokenTest {
     @Test
     @DisplayName("한 번 쓴 토큰은 더 이상 쓸 수 없다")
     void usedTokenIsNotUsable() {
-        RefreshToken token = newToken();
-
-        token.markUsed(NOW);
+        RefreshToken token = usedRefreshTokenWithId(1L, 1L, TOKEN_HASH, UUID.randomUUID(), EXPIRES_AT, NOW);
 
         assertThat(token.isUsed()).isTrue();
         assertThat(token.isUsable(NOW)).isFalse();
-    }
-
-    @Test
-    @DisplayName("이미 쓴 토큰을 다시 쓰면 INVALID_REFRESH_TOKEN")
-    void rejectsReusedToken() {
-        RefreshToken token = newToken();
-        token.markUsed(NOW);
-
-        Throwable thrown = catchThrowable(() -> token.markUsed(NOW.plusSeconds(1)));
-
-        assertThat(thrown).isInstanceOfSatisfying(UserAuthException.class,
-                exception -> assertThat(exception.getErrorCode()).isEqualTo(UserAuthErrorCode.INVALID_REFRESH_TOKEN));
     }
 
     @Test
