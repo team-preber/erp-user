@@ -1,19 +1,27 @@
 package com.preber.erpuser.auth.api;
 
 import static com.preber.erpuser.user.domain.fixture.UserFixture.branchStaff;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
 import com.preber.erpcommon.testsupport.container.EnablePostgresTestContainer;
 import com.preber.erpuser.auth.api.cookie.RefreshTokenCookieFactory;
+import com.preber.erpuser.auth.application.service.AuthService;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
+import com.preber.erpuser.auth.exception.UserAuthException;
 import com.preber.erpuser.user.domain.User;
 import com.preber.erpuser.user.domain.repository.UserRepository;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,6 +45,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
  * 로그인 -> 재발급 -> 로그아웃을 실제 DB(Testcontainers PostgreSQL)까지 거쳐 확인하는 통합 테스트
  * 단위 테스트로는 볼 수 없는 것: 트랜잭션 커밋·롤백(특히 재사용 감지 후 계열 폐기가 남는지),
  * 조건부 UPDATE, 쿠키 왕복, 보안 필터 체인
+ * 시드 ADMIN 의 초기 비밀번호는 팀에만 공유하므로 쓰지 않고, 테스트마다 사용자를 만들고 지운다.
  */
 @ActiveProfiles("test")
 @EnablePostgresTestContainer
@@ -52,6 +61,9 @@ class AuthApiIntegrationTest {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private AuthService authService;
 
     @Autowired
     private UserRepository userRepository;
@@ -244,6 +256,54 @@ class AuthApiIntegrationTest {
             refresh(first);
 
             assertThat(refresh(otherDevice)).hasStatusOk();
+        }
+
+        @Test
+        @DisplayName("비활성 계정이면 403 ACCOUNT_INACTIVE 이고, 계열 폐기가 DB 에 남는다")
+        void revokesFamilyOfInactiveUser() {
+            String first = loginAndGetRefreshToken();
+            jdbcTemplate.update("UPDATE users SET status = 'INACTIVE' WHERE id = ?", userId);
+
+            MvcTestResult result = refresh(first);
+
+            assertErrorCode(result, HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE");
+            assertThat(refreshTokenRows()).allSatisfy(row -> assertThat(row.get("revoked_at")).isNotNull());
+        }
+
+        @Test
+        @DisplayName("같은 refresh token 으로 동시에 재발급하면 한 요청만 성공하고 계열은 유지된다")
+        void allowsOnlyOneConcurrentRefresh() throws Exception {
+            String first = loginAndGetRefreshToken();
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+
+            // 두 스레드가 모두 준비된 뒤 동시에 출발시킨다.
+            Callable<Boolean> refreshTask = () -> {
+                ready.countDown();
+                start.await();
+                try {
+                    authService.refresh(first, "127.0.0.1", "integration-test");
+                    return true;
+                } catch (UserAuthException exception) {
+                    return false;
+                }
+            };
+
+            try {
+                Future<Boolean> firstResult = executor.submit(refreshTask);
+                Future<Boolean> secondResult = executor.submit(refreshTask);
+                ready.await();
+                start.countDown();
+
+                assertThat(List.of(firstResult.get(10, SECONDS), secondResult.get(10, SECONDS)))
+                        .containsExactlyInAnyOrder(true, false);
+            } finally {
+                executor.shutdownNow();
+            }
+            // 로그인 1개 + 성공한 재발급 1개. 늦은 요청은 유예 안이라 계열을 폐기하지 않는다.
+            assertThat(refreshTokenRows()).hasSize(2)
+                    .allSatisfy(row -> assertThat(row.get("revoked_at")).isNull());
         }
     }
 
