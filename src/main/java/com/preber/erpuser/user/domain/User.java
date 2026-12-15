@@ -140,12 +140,10 @@ public class User extends BaseTimeEntity {
     }
 
     // 관리자 비밀번호 초기화
-    // ACTIVE는 PENDING, PENDING은 그대로, INACTIVE는 거부
+    // ACTIVE는 PENDING, PENDING과 INACTIVE는 그대로
+    // INACTIVE는 나중에 재활성화할 때 비밀번호 변경 필요 여부를 보고 PENDING으로 돌아감
     public void markPasswordReset() {
-        if (!status.canResetPassword()) {
-            throw new UserException(UserErrorCode.INVALID_STATUS);
-        }
-        if (status != UserStatus.PENDING) {
+        if (status == UserStatus.ACTIVE) {
             transitTo(UserStatus.PENDING);
         }
     }

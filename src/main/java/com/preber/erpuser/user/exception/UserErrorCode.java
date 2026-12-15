@@ -18,6 +18,8 @@ public enum UserErrorCode implements ErrorCode {
     // 409 CONFLICT
     DUPLICATE_EMPLOYEE_NUMBER(HttpStatus.CONFLICT, "DUPLICATE_EMPLOYEE_NUMBER", "이미 사용 중인 사번입니다."),
     INVALID_STATUS(HttpStatus.CONFLICT, "INVALID_STATUS", "현재 계정 상태에서는 할 수 없는 작업입니다."),
+    CANNOT_DEACTIVATE_SELF(HttpStatus.CONFLICT, "CANNOT_DEACTIVATE_SELF", "자기 자신은 비활성화할 수 없습니다."),
+    CANNOT_RESET_SELF(HttpStatus.CONFLICT, "CANNOT_RESET_SELF", "자기 자신의 비밀번호는 초기화할 수 없습니다. 비밀번호 변경을 이용해 주세요."),
     LAST_ADMIN(HttpStatus.CONFLICT, "LAST_ADMIN", "마지막 활성 관리자의 역할은 바꾸거나 비활성화할 수 없습니다."),
     // 503 SERVICE_UNAVAILABLE
     INVENTORY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "INVENTORY_UNAVAILABLE", "창고 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.");

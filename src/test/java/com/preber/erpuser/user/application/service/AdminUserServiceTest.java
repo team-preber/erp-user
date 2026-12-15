@@ -12,6 +12,7 @@ import com.preber.erpcommon.web.exception.CommonException;
 import com.preber.erpcommon.web.request.SortSpec;
 import com.preber.erpcommon.web.response.PageResponse;
 import com.preber.erpuser.auth.domain.UserCredential;
+import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
@@ -19,7 +20,9 @@ import com.preber.erpuser.user.api.dto.request.UpdateUserRequest;
 import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
 import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
+import com.preber.erpuser.user.api.dto.response.ResetPasswordResponse;
 import com.preber.erpuser.user.api.dto.response.UserDetailResponse;
+import com.preber.erpuser.user.api.dto.response.UserStatusResponse;
 import com.preber.erpuser.user.api.dto.response.UserSummaryResponse;
 import com.preber.erpuser.user.domain.LoginHistory;
 import com.preber.erpuser.user.domain.Role;
@@ -34,7 +37,9 @@ import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import com.preber.erpuser.user.infra.warehouse.BranchWarehouseVerifier;
 import com.preber.erpuser.user.infra.warehouse.InventoryWarehouse;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,9 +67,11 @@ class AdminUserServiceTest {
     private static final Long NEW_USER_ID = 13L;
     private static final Long WAREHOUSE_ID = 102L;
     private static final String TEMPORARY_PASSWORD = "Xa7k2Pq9Lm3T";
+    private static final Instant NOW = Instant.parse("2026-12-15T01:00:00Z");
 
     // 실제 BCrypt를 쓰되 테스트 속도를 위해 강도 4 사용(운영은 10)
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
+    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     @Mock
     private UserRepository userRepository;
@@ -72,6 +79,8 @@ class AdminUserServiceTest {
     private UserCredentialRepository userCredentialRepository;
     @Mock
     private LoginHistoryRepository loginHistoryRepository;
+    @Mock
+    private RefreshTokenRepository refreshTokenRepository;
     @Mock
     private BranchWarehouseVerifier branchWarehouseVerifier;
     @Mock
@@ -82,7 +91,7 @@ class AdminUserServiceTest {
     @BeforeEach
     void setUp() {
         adminUserService = new AdminUserService(userRepository, userCredentialRepository, loginHistoryRepository,
-                branchWarehouseVerifier, temporaryPasswordGenerator, passwordEncoder);
+                refreshTokenRepository, branchWarehouseVerifier, temporaryPasswordGenerator, passwordEncoder, clock);
     }
 
     private static User savedUser(Long id, String employeeNumber) {
@@ -586,6 +595,212 @@ class AdminUserServiceTest {
 
                 then(userRepository).should(never()).countByRoleAndStatusNot(any(), any());
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("US-08 사용자 비활성화")
+    class Deactivate {
+
+        private static final Long USER_ID = 31L;
+
+        private User givenUser(Role role) {
+            User user = savedUser(USER_ID, role, null, "본사");
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+            return user;
+        }
+
+        @Test
+        @DisplayName("INACTIVE로 바꾸고 대상자의 Refresh Token을 모두 폐기한다")
+        void deactivatesAndRevokesTokens() {
+            givenUser(Role.HQ_STAFF);
+
+            UserStatusResponse response = adminUserService.deactivate(USER_ID, ADMIN_ID);
+
+            assertThat(response).isEqualTo(new UserStatusResponse(USER_ID, UserStatus.INACTIVE));
+            then(refreshTokenRepository).should().revokeAllByUserId(USER_ID, NOW);
+        }
+
+        @Test
+        @DisplayName("자기 자신이면 조회하지 않고 CANNOT_DEACTIVATE_SELF")
+        void rejectsSelf() {
+            Throwable thrown = catchThrowable(() -> adminUserService.deactivate(ADMIN_ID, ADMIN_ID));
+
+            assertUserException(thrown, UserErrorCode.CANNOT_DEACTIVATE_SELF);
+            then(userRepository).shouldHaveNoInteractions();
+            then(refreshTokenRepository).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("이미 INACTIVE면 INVALID_STATUS이고 토큰을 건드리지 않는다")
+        void rejectsInactiveUser() {
+            givenUser(Role.HQ_STAFF).deactivate();
+
+            Throwable thrown = catchThrowable(() -> adminUserService.deactivate(USER_ID, ADMIN_ID));
+
+            assertUserException(thrown, UserErrorCode.INVALID_STATUS);
+            then(refreshTokenRepository).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("마지막 활성 ADMIN이면 LAST_ADMIN이고 상태를 유지한다")
+        void rejectsLastAdmin() {
+            User admin = givenUser(Role.ADMIN);
+            given(userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE)).willReturn(1L);
+
+            Throwable thrown = catchThrowable(() -> adminUserService.deactivate(USER_ID, ADMIN_ID));
+
+            assertUserException(thrown, UserErrorCode.LAST_ADMIN);
+            assertThat(admin.getStatus()).isEqualTo(UserStatus.PENDING);
+            then(refreshTokenRepository).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("다른 활성 ADMIN이 있으면 ADMIN도 비활성화할 수 있다")
+        void deactivatesAdminWhenAnotherExists() {
+            givenUser(Role.ADMIN);
+            given(userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE)).willReturn(2L);
+
+            assertThat(adminUserService.deactivate(USER_ID, ADMIN_ID).status()).isEqualTo(UserStatus.INACTIVE);
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.empty());
+
+            assertUserException(catchThrowable(() -> adminUserService.deactivate(USER_ID, ADMIN_ID)),
+                    UserErrorCode.USER_NOT_FOUND);
+        }
+    }
+
+    @Nested
+    @DisplayName("US-09 사용자 활성화")
+    class Activate {
+
+        private static final Long USER_ID = 31L;
+
+        private User givenInactiveUser(boolean passwordChangeRequired) {
+            User user = savedUser(USER_ID, Role.HQ_STAFF, null, "본사");
+            user.deactivate();
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+            UserCredential credential = UserCredential.builder().userId(USER_ID).passwordHash("hash").build();
+            if (!passwordChangeRequired) {
+                credential.changePassword("new-hash", NOW);
+            }
+            given(userCredentialRepository.findById(USER_ID)).willReturn(Optional.of(credential));
+            return user;
+        }
+
+        @Test
+        @DisplayName("비밀번호를 바꾼 계정은 ACTIVE로 돌아간다")
+        void activatesToActive() {
+            givenInactiveUser(false);
+
+            assertThat(adminUserService.activate(USER_ID)).isEqualTo(new UserStatusResponse(USER_ID, UserStatus.ACTIVE));
+        }
+
+        @Test
+        @DisplayName("비밀번호 변경이 필요한 계정은 PENDING으로 돌아간다")
+        void activatesToPending() {
+            givenInactiveUser(true);
+
+            assertThat(adminUserService.activate(USER_ID).status()).isEqualTo(UserStatus.PENDING);
+        }
+
+        @Test
+        @DisplayName("INACTIVE가 아니면 INVALID_STATUS")
+        void rejectsNotInactiveUser() {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(savedUser(USER_ID, Role.HQ_STAFF, null, "본사")));
+            given(userCredentialRepository.findById(USER_ID)).willReturn(Optional.of(
+                    UserCredential.builder().userId(USER_ID).passwordHash("hash").build()));
+
+            assertUserException(catchThrowable(() -> adminUserService.activate(USER_ID)), UserErrorCode.INVALID_STATUS);
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.empty());
+
+            assertUserException(catchThrowable(() -> adminUserService.activate(USER_ID)), UserErrorCode.USER_NOT_FOUND);
+        }
+    }
+
+    @Nested
+    @DisplayName("US-10 비밀번호 초기화")
+    class ResetPassword {
+
+        private static final Long USER_ID = 31L;
+
+        private UserCredential givenUserWithCredential(User user) {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+            UserCredential credential = UserCredential.builder().userId(USER_ID).passwordHash("old-hash").build();
+            credential.changePassword("changed-hash", NOW.minusSeconds(3600));
+            given(userCredentialRepository.findById(USER_ID)).willReturn(Optional.of(credential));
+            return credential;
+        }
+
+        private User activeUser() {
+            User user = savedUser(USER_ID, Role.HQ_STAFF, null, "본사");
+            user.activate();
+            return user;
+        }
+
+        @Test
+        @DisplayName("ACTIVE 계정은 PENDING이 되고, 임시 비밀번호의 해시를 저장하고 변경 필요로 둔다")
+        void resetsActiveUser() {
+            given(temporaryPasswordGenerator.generate()).willReturn(TEMPORARY_PASSWORD);
+            UserCredential credential = givenUserWithCredential(activeUser());
+
+            ResetPasswordResponse response = adminUserService.resetPassword(USER_ID, ADMIN_ID);
+
+            assertThat(response).isEqualTo(new ResetPasswordResponse(USER_ID, UserStatus.PENDING, TEMPORARY_PASSWORD));
+            assertThat(passwordEncoder.matches(TEMPORARY_PASSWORD, credential.getPasswordHash())).isTrue();
+            assertThat(credential.isPasswordChangeRequired()).isTrue();
+            then(refreshTokenRepository).should().revokeAllByUserId(USER_ID, NOW);
+        }
+
+        @Test
+        @DisplayName("INACTIVE 계정은 상태를 유지하고, 활성화하면 PENDING으로 돌아간다")
+        void keepsInactiveUser() {
+            given(temporaryPasswordGenerator.generate()).willReturn(TEMPORARY_PASSWORD);
+            User user = activeUser();
+            user.deactivate();
+            givenUserWithCredential(user);
+
+            ResetPasswordResponse response = adminUserService.resetPassword(USER_ID, ADMIN_ID);
+
+            assertThat(response.status()).isEqualTo(UserStatus.INACTIVE);
+            assertThat(adminUserService.activate(USER_ID).status()).isEqualTo(UserStatus.PENDING);
+        }
+
+        @Test
+        @DisplayName("자기 자신이면 조회하지 않고 CANNOT_RESET_SELF")
+        void rejectsSelf() {
+            Throwable thrown = catchThrowable(() -> adminUserService.resetPassword(ADMIN_ID, ADMIN_ID));
+
+            assertUserException(thrown, UserErrorCode.CANNOT_RESET_SELF);
+            then(userRepository).shouldHaveNoInteractions();
+            then(temporaryPasswordGenerator).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("사용자가 없으면 USER_NOT_FOUND")
+        void rejectsUnknownUser() {
+            given(userRepository.findById(USER_ID)).willReturn(Optional.empty());
+
+            assertUserException(catchThrowable(() -> adminUserService.resetPassword(USER_ID, ADMIN_ID)),
+                    UserErrorCode.USER_NOT_FOUND);
+            then(refreshTokenRepository).shouldHaveNoInteractions();
+        }
+
+        @Test
+        @DisplayName("응답 toString에는 임시 비밀번호를 남기지 않는다")
+        void masksTemporaryPasswordInToString() {
+            ResetPasswordResponse response = new ResetPasswordResponse(USER_ID, UserStatus.PENDING, TEMPORARY_PASSWORD);
+
+            assertThat(response.toString()).doesNotContain(TEMPORARY_PASSWORD).contains("temporaryPassword=****");
         }
     }
 }

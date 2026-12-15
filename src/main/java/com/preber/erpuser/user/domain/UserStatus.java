@@ -37,11 +37,6 @@ public enum UserStatus {
         return this == INACTIVE;
     }
 
-    /** 비밀번호 초기화 가능한가. PENDING 은 상태 유지, INACTIVE 는 거부. */
-    public boolean canResetPassword() {
-        return this == ACTIVE || this == PENDING;
-    }
-
     public boolean canLogin() {
         return this != INACTIVE;
     }

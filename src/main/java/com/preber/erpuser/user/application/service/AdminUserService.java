@@ -5,6 +5,7 @@ import com.preber.erpcommon.web.request.SortParser;
 import com.preber.erpcommon.web.request.SortSpec;
 import com.preber.erpcommon.web.response.PageResponse;
 import com.preber.erpuser.auth.domain.UserCredential;
+import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.infra.password.TemporaryPasswordGenerator;
 import com.preber.erpuser.user.api.dto.request.CreateUserRequest;
@@ -12,7 +13,9 @@ import com.preber.erpuser.user.api.dto.request.UpdateUserRequest;
 import com.preber.erpuser.user.api.dto.request.UserSearchRequest;
 import com.preber.erpuser.user.api.dto.response.CreateUserResponse;
 import com.preber.erpuser.user.api.dto.response.LoginHistoryResponse;
+import com.preber.erpuser.user.api.dto.response.ResetPasswordResponse;
 import com.preber.erpuser.user.api.dto.response.UserDetailResponse;
+import com.preber.erpuser.user.api.dto.response.UserStatusResponse;
 import com.preber.erpuser.user.api.dto.response.UserSummaryResponse;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.User;
@@ -23,6 +26,7 @@ import com.preber.erpuser.user.domain.repository.UserSortField;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import com.preber.erpuser.user.infra.warehouse.BranchWarehouseVerifier;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -51,9 +55,11 @@ public class AdminUserService {
     private final UserRepository userRepository;
     private final UserCredentialRepository userCredentialRepository;
     private final LoginHistoryRepository loginHistoryRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final BranchWarehouseVerifier branchWarehouseVerifier;
     private final TemporaryPasswordGenerator temporaryPasswordGenerator;
     private final PasswordEncoder passwordEncoder;
+    private final Clock clock;
 
     /**
      * US-03 사용자 목록
@@ -134,7 +140,9 @@ public class AdminUserService {
 
         Role role = request.role() == null ? user.getRole() : request.role();
         Long warehouseId = resolveWarehouseId(user, role, request.warehouseId());
-        validateNotLastAdmin(user, role);
+        if (role != Role.ADMIN) {
+            validateNotLastActiveAdmin(user);
+        }
         String warehouseName = resolveWarehouseNameOnUpdate(user, role, warehouseId);
         user.changeRoleAndTenancy(role, warehouseId, warehouseName);
 
@@ -145,6 +153,75 @@ public class AdminUserService {
         // updatedAt을 응답에 담기 위해 바로 반영
         userRepository.flush();
         return toDetail(user);
+    }
+
+    /**
+     * US-08 사용자 비활성화
+     * 1. 자기 자신은 거부 (409 CANNOT_DEACTIVATE_SELF)
+     * 2. 이미 INACTIVE면 거부 (409 INVALID_STATUS)
+     * 3. 마지막 활성 ADMIN이면 거부 (409 LAST_ADMIN)
+     * 4. INACTIVE로 바꾸고 대상자의 Refresh Token을 모두 폐기. 발급된 Access Token은 만료까지 유효
+     */
+    @Transactional
+    public UserStatusResponse deactivate(Long userId, Long requesterId) {
+        if (userId.equals(requesterId)) {
+            throw new UserException(UserErrorCode.CANNOT_DEACTIVATE_SELF);
+        }
+        User user = findUser(userId);
+        if (!user.getStatus().canDeactivate()) {
+            throw new UserException(UserErrorCode.INVALID_STATUS);
+        }
+        validateNotLastActiveAdmin(user);
+
+        user.deactivate();
+        revokeRefreshTokens(user);
+        return UserStatusResponse.from(user);
+    }
+
+    /**
+     * US-09 사용자 활성화
+     * INACTIVE만 활성화한다 (아니면 409 INVALID_STATUS).
+     * 비밀번호 변경이 필요한 계정은 PENDING, 아니면 ACTIVE로 돌아간다.
+     */
+    @Transactional
+    public UserStatusResponse activate(Long userId) {
+        User user = findUser(userId);
+        user.reactivate(findCredential(userId).isPasswordChangeRequired());
+        return UserStatusResponse.from(user);
+    }
+
+    /**
+     * US-10 비밀번호 초기화
+     * 1. 자기 자신은 거부 (409 CANNOT_RESET_SELF). 본인은 AU-04 비밀번호 변경 사용
+     * 2. 새 임시 비밀번호(BCrypt)를 저장하고 변경 필요 상태로 둠
+     * 3. ACTIVE는 PENDING, PENDING과 INACTIVE는 그대로
+     * 4. 대상자의 Refresh Token을 모두 폐기. 임시 비밀번호 원문은 응답으로 한 번만 전달
+     */
+    @Transactional
+    public ResetPasswordResponse resetPassword(Long userId, Long requesterId) {
+        if (userId.equals(requesterId)) {
+            throw new UserException(UserErrorCode.CANNOT_RESET_SELF);
+        }
+        User user = findUser(userId);
+        UserCredential credential = findCredential(userId);
+
+        String temporaryPassword = temporaryPasswordGenerator.generate();
+        credential.resetPassword(passwordEncoder.encode(temporaryPassword));
+        user.markPasswordReset();
+        revokeRefreshTokens(user);
+        return ResetPasswordResponse.of(user, temporaryPassword);
+    }
+
+    // 벌크 UPDATE가 영속성 컨텍스트를 비우므로(clearAutomatically) 엔티티 변경 뒤 마지막에 호출한다.
+    // 앞의 변경은 flushAutomatically로 먼저 반영된다.
+    private void revokeRefreshTokens(User user) {
+        refreshTokenRepository.revokeAllByUserId(user.getId(), clock.instant());
+    }
+
+    // 모든 사용자는 등록 때 자격 증명이 함께 저장되므로, 없으면 데이터 오류
+    private UserCredential findCredential(Long userId) {
+        return userCredentialRepository.findById(userId)
+                .orElseThrow(() -> new IllegalStateException("자격 증명이 없는 사용자입니다. userId=" + userId));
     }
 
     private UserDetailResponse toDetail(User user) {
@@ -163,10 +240,10 @@ public class AdminUserService {
         return user.getWarehouseId();
     }
 
-    // 활성 ADMIN이 ADMIN 역할을 잃으면 남는 활성 ADMIN이 있어야 한다. INACTIVE ADMIN은 이미 세지 않으므로 검사하지 않는다.
-    private void validateNotLastAdmin(User user, Role newRole) {
-        boolean losesAdmin = user.getRole() == Role.ADMIN && newRole != Role.ADMIN;
-        if (!losesAdmin || user.getStatus() == UserStatus.INACTIVE) {
+    // 활성 ADMIN이 ADMIN 역할을 잃거나 비활성화되면 남는 활성 ADMIN이 있어야 한다.
+    // ADMIN이 아니거나 이미 INACTIVE인 ADMIN은 활성 ADMIN 수에 들지 않으므로 검사하지 않는다.
+    private void validateNotLastActiveAdmin(User user) {
+        if (user.getRole() != Role.ADMIN || user.getStatus() == UserStatus.INACTIVE) {
             return;
         }
         if (userRepository.countByRoleAndStatusNot(Role.ADMIN, UserStatus.INACTIVE) <= 1) {
