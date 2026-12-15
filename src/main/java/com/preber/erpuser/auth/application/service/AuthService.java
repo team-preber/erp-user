@@ -55,7 +55,7 @@ public class AuthService {
     private final Clock clock;
 
     /**
-     * 1. 사번·비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
+     * 1. 사번, 비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
      * 2. 비활성 계정 거부 (비밀번호가 맞을 때만 ACCOUNT_INACTIVE를 알려줌)
      * 3. 마지막 로그인 시각, 로그인 기록 저장
      * 4. access token + 새 계열의 refresh token 발급

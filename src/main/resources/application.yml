@@ -20,7 +20,7 @@ spring:
     openfeign:
       client:
         config:
-          # Inventory 창고 조회. 사용자 등록·수정 요청 안에서 부르므로 오래 기다리지 않는다.
+          # Inventory 창고 조회. 사용자 등록, 수정 요청 안에서 부르므로 오래 기다리지 않는다.
           inventory-warehouse:
             connect-timeout: 2000
             read-timeout: 3000

@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
  * 사용자 소속으로 지정할 창고가 활성 지점 창고인지 Inventory에 확인
  * 확인된 창고의 이름은 users.warehouse_name 스냅샷으로 저장
  * - 없는 창고, HQ 창고, 비활성 창고: 400 INVALID_TENANCY
- * - Inventory 장애·타임아웃·인증 실패: 503 INVENTORY_UNAVAILABLE
+ * - Inventory 장애, 타임아웃, 인증 실패: 503 INVENTORY_UNAVAILABLE
  */
 @Slf4j
 @Component

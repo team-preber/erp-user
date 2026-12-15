@@ -92,7 +92,7 @@ class BranchWarehouseVerifierTest {
 
     @ParameterizedTest(name = "Inventory {0}")
     @ValueSource(ints = {500, 503, 401, 403})
-    @DisplayName("Inventory 장애·인증 실패면 INVENTORY_UNAVAILABLE")
+    @DisplayName("Inventory 장애, 인증 실패면 INVENTORY_UNAVAILABLE")
     void failsWhenInventoryErrors(int status) {
         givenInventoryStatus(status);
 
@@ -100,7 +100,7 @@ class BranchWarehouseVerifierTest {
     }
 
     @Test
-    @DisplayName("연결 실패·타임아웃이면 INVENTORY_UNAVAILABLE")
+    @DisplayName("연결 실패, 타임아웃이면 INVENTORY_UNAVAILABLE")
     void failsWhenInventoryUnreachable() {
         given(inventoryWarehouseClient.getWarehouse(WAREHOUSE_ID))
                 .willThrow(new RetryableException(-1, "Read timed out", HttpMethod.GET, (Long) null, REQUEST));
