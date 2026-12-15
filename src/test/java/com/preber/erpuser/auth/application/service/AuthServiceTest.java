@@ -15,6 +15,7 @@ import static com.preber.erpuser.auth.domain.fixture.RefreshTokenFixture.usedRef
 
 import com.preber.erpcommon.web.exception.BusinessException;
 import com.preber.erpcommon.web.exception.ErrorCode;
+import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
@@ -23,6 +24,8 @@ import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
+import com.preber.erpuser.auth.infra.password.PasswordPolicy;
+import com.preber.erpuser.auth.infra.password.PasswordPolicyProperties;
 import com.preber.erpuser.auth.infra.token.AccessToken;
 import com.preber.erpuser.auth.infra.token.AccessTokenIssuer;
 import com.preber.erpuser.auth.infra.token.JwtProperties;
@@ -30,6 +33,7 @@ import com.preber.erpuser.auth.infra.token.RefreshTokenGenerator;
 import com.preber.erpuser.user.domain.LoginHistory;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.User;
+import com.preber.erpuser.user.domain.UserStatus;
 import com.preber.erpuser.user.domain.repository.LoginHistoryRepository;
 import com.preber.erpuser.user.domain.repository.UserRepository;
 import com.preber.erpuser.user.exception.UserErrorCode;
@@ -99,7 +103,8 @@ class AuthServiceTest {
     @BeforeEach
     void setUp() {
         authService = new AuthService(userRepository, userCredentialRepository, loginHistoryRepository,
-                refreshTokenRepository, passwordEncoder, accessTokenIssuer, refreshTokenGenerator,
+                refreshTokenRepository, passwordEncoder, new PasswordPolicy(new PasswordPolicyProperties(null, null)),
+                accessTokenIssuer, refreshTokenGenerator,
                 PROPERTIES, FIXED_CLOCK);
         user = branchStaffWithId(USER_ID, EMPLOYEE_NUMBER, WAREHOUSE_ID);
     }
@@ -439,6 +444,122 @@ class AuthServiceTest {
             authService.logout(RAW_TOKEN);
 
             verify(refreshTokenRepository, never()).revokeFamily(any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("비밀번호 변경 (AU-04)")
+    class ChangePassword {
+
+        private static final String NEW_PASSWORD = "Parts2026!";
+
+        private UserCredential credential;
+
+        @BeforeEach
+        void setUp() {
+            credential = credentialWithPassword(PASSWORD);
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+        }
+
+        private void givenCredential() {
+            given(userCredentialRepository.findById(USER_ID)).willReturn(Optional.of(credential));
+        }
+
+        private AuthResult change(String currentPassword, String newPassword) {
+            return authService.changePassword(USER_ID, new ChangePasswordRequest(currentPassword, newPassword));
+        }
+
+        @Test
+        @DisplayName("새 해시를 저장하고 변경 필요를 해제하며, PENDING 계정은 ACTIVE가 된다")
+        void changesPasswordAndActivates() {
+            givenCredential();
+            given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
+
+            AuthResult result = change(PASSWORD, NEW_PASSWORD);
+
+            assertThat(passwordEncoder.matches(NEW_PASSWORD, credential.getPasswordHash())).isTrue();
+            assertThat(credential.isPasswordChangeRequired()).isFalse();
+            assertThat(credential.getPasswordChangedAt()).isEqualTo(NOW);
+            assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+            assertThat(result.response().passwordChangeRequired()).isFalse();
+            verify(accessTokenIssuer).issue(user, false);
+        }
+
+        @Test
+        @DisplayName("모든 Refresh Token을 폐기하고 새 계열의 Refresh Token을 발급한다")
+        void revokesAllTokensAndIssuesNewFamily() {
+            givenCredential();
+            given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
+
+            AuthResult result = change(PASSWORD, NEW_PASSWORD);
+
+            verify(refreshTokenRepository).revokeAllByUserId(USER_ID, NOW);
+            ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
+            verify(refreshTokenRepository).save(captor.capture());
+            assertThat(captor.getValue().getTokenHash()).isEqualTo(refreshTokenGenerator.hash(result.refreshToken()));
+            assertThat(result.refreshTokenExpiresAt()).isEqualTo(NOW.plus(Duration.ofDays(7)));
+        }
+
+        @Test
+        @DisplayName("ACTIVE 계정도 바꿀 수 있고 ACTIVE를 유지한다")
+        void keepsActiveUser() {
+            user.activate();
+            givenCredential();
+            given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
+
+            change(PASSWORD, NEW_PASSWORD);
+
+            assertThat(user.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        }
+
+        @Test
+        @DisplayName("현재 비밀번호가 틀리면 INVALID_CURRENT_PASSWORD이고 아무것도 바꾸지 않는다")
+        void rejectsWrongCurrentPassword() {
+            givenCredential();
+            String originalHash = credential.getPasswordHash();
+
+            Throwable thrown = catchThrowable(() -> change("WrongPassword1!", NEW_PASSWORD));
+
+            assertErrorCode(thrown, UserAuthErrorCode.INVALID_CURRENT_PASSWORD);
+            assertThat(credential.getPasswordHash()).isEqualTo(originalHash);
+            verifyNoInteractions(refreshTokenRepository);
+        }
+
+        @Test
+        @DisplayName("새 비밀번호가 규칙에 맞지 않으면 PASSWORD_POLICY_VIOLATION이고 아무것도 바꾸지 않는다")
+        void rejectsPolicyViolation() {
+            givenCredential();
+
+            assertErrorCode(catchThrowable(() -> change(PASSWORD, "short1")), UserAuthErrorCode.PASSWORD_POLICY_VIOLATION);
+            assertThat(credential.isPasswordChangeRequired()).isTrue();
+            verifyNoInteractions(refreshTokenRepository);
+        }
+
+        @Test
+        @DisplayName("72바이트를 넘는 현재 비밀번호는 비교하지 않고 INVALID_CURRENT_PASSWORD")
+        void rejectsOverlongCurrentPassword() {
+            givenCredential();
+
+            assertErrorCode(catchThrowable(() -> change("a".repeat(73), NEW_PASSWORD)),
+                    UserAuthErrorCode.INVALID_CURRENT_PASSWORD);
+        }
+
+        @Test
+        @DisplayName("새 비밀번호가 현재와 같으면 PASSWORD_SAME_AS_CURRENT")
+        void rejectsSamePassword() {
+            givenCredential();
+
+            assertErrorCode(catchThrowable(() -> change(PASSWORD, PASSWORD)), UserAuthErrorCode.PASSWORD_SAME_AS_CURRENT);
+            verifyNoInteractions(refreshTokenRepository);
+        }
+
+        @Test
+        @DisplayName("비활성 계정은 비밀번호를 확인하지 않고 ACCOUNT_INACTIVE")
+        void rejectsInactiveUser() {
+            user.deactivate();
+
+            assertErrorCode(catchThrowable(() -> change(PASSWORD, NEW_PASSWORD)), UserErrorCode.ACCOUNT_INACTIVE);
+            verifyNoInteractions(userCredentialRepository, refreshTokenRepository);
         }
     }
 }

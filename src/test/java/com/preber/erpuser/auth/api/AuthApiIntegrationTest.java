@@ -324,4 +324,81 @@ class AuthApiIntegrationTest {
             assertErrorCode(refresh(refreshToken), HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN");
         }
     }
+
+    @Nested
+    @DisplayName("비밀번호 변경과 PENDING 접근 제한")
+    class ChangePassword {
+
+        private static final String PASSWORD_PATH = "/api/v1/auth/password";
+        private static final String ME_PATH = "/api/v1/users/me";
+        private static final String NEW_PASSWORD = "Parts2026!";
+
+        private MvcTestResult getWithToken(String path, String accessToken) {
+            return mvc.get().uri(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken).exchange();
+        }
+
+        private MvcTestResult changePassword(String accessToken, String currentPassword, String newPassword) {
+            return mvc.patch().uri(PASSWORD_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"currentPassword": "%s", "newPassword": "%s"}
+                            """.formatted(currentPassword, newPassword))
+                    .exchange();
+        }
+
+        @Test
+        @DisplayName("PENDING 토큰은 내 정보만 보고, 다른 API는 403 PASSWORD_CHANGE_REQUIRED")
+        void restrictsPendingToken() {
+            MvcTestResult login = login(PASSWORD);
+            assertThat(login).bodyJson().extractingPath("$.data.passwordChangeRequired").isEqualTo(true);
+            String accessToken = accessTokenFrom(login);
+
+            MvcTestResult me = getWithToken(ME_PATH, accessToken);
+            assertThat(me).hasStatusOk();
+            assertThat(me).bodyJson().extractingPath("$.data.status").isEqualTo("PENDING");
+            assertErrorCode(getWithToken(ME_PATH + "/login-histories", accessToken),
+                    HttpStatus.FORBIDDEN, "PASSWORD_CHANGE_REQUIRED");
+        }
+
+        @Test
+        @DisplayName("비밀번호를 바꾸면 ACTIVE가 되고, 이전 refresh token은 폐기되며, 새 토큰으로 모든 API를 쓸 수 있다")
+        void changesPasswordAndActivates() {
+            MvcTestResult login = login(PASSWORD);
+            String oldRefreshToken = refreshTokenFrom(login);
+
+            MvcTestResult changed = changePassword(accessTokenFrom(login), PASSWORD, NEW_PASSWORD);
+
+            assertThat(changed).hasStatusOk();
+            assertThat(changed).bodyJson().extractingPath("$.data.passwordChangeRequired").isEqualTo(false);
+            String newAccessToken = accessTokenFrom(changed);
+            assertThat(jwtDecoder.decode(newAccessToken).getClaimAsBoolean("pwdChangeRequired")).isFalse();
+            assertThat(getWithToken(ME_PATH, newAccessToken)).bodyJson().extractingPath("$.data.status").isEqualTo("ACTIVE");
+            assertThat(getWithToken(ME_PATH + "/login-histories", newAccessToken)).hasStatusOk();
+
+            assertErrorCode(refresh(oldRefreshToken), HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN");
+            assertThat(refresh(refreshTokenFrom(changed))).hasStatusOk();
+            assertErrorCode(login(PASSWORD), HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS");
+            assertThat(login(NEW_PASSWORD)).hasStatusOk();
+        }
+
+        @Test
+        @DisplayName("새 비밀번호가 규칙에 맞지 않으면 400 PASSWORD_POLICY_VIOLATION")
+        void rejectsPolicyViolation() {
+            String accessToken = accessTokenFrom(login(PASSWORD));
+
+            assertErrorCode(changePassword(accessToken, PASSWORD, "onlyletters"),
+                    HttpStatus.BAD_REQUEST, "PASSWORD_POLICY_VIOLATION");
+        }
+
+        @Test
+        @DisplayName("현재 비밀번호가 틀리면 400 INVALID_CURRENT_PASSWORD이고 기존 비밀번호를 유지한다")
+        void rejectsWrongCurrentPassword() {
+            String accessToken = accessTokenFrom(login(PASSWORD));
+
+            assertErrorCode(changePassword(accessToken, "WrongPassword1!", NEW_PASSWORD),
+                    HttpStatus.BAD_REQUEST, "INVALID_CURRENT_PASSWORD");
+            assertThat(login(PASSWORD)).hasStatusOk();
+        }
+    }
 }

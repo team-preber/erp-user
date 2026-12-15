@@ -72,6 +72,11 @@ erp:
     refresh-token-ttl: 7d
     refresh-reuse-grace: 10s #리프레시 토큰 재사용 허용시간
 
+  # 새 비밀번호 길이 규칙 (AU-04). 최대값은 BCrypt 제한인 72를 넘길 수 없음
+  password-policy:
+    min-length: 8
+    max-length: 64
+
   # 다른 서비스 호출 주소. 서비스 디스커버리를 쓰기 전까지 주소를 직접 사용
   clients:
     inventory:

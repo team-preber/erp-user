@@ -16,6 +16,7 @@ import com.preber.erpuser.user.infra.warehouse.InventoryWarehouse;
 import com.preber.erpuser.user.infra.warehouse.InventoryWarehouseClient;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -78,16 +79,21 @@ class AdminUserApiIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        adminId = userRepository.save(User.builder()
+        // 비밀번호 변경이 필요한 토큰은 관리자 API를 쓸 수 없으므로, 비밀번호를 바꾼 ACTIVE 관리자로 만든다.
+        User admin = User.builder()
                 .employeeNumber(ADMIN_EMPLOYEE_NUMBER)
                 .name("통합관리자")
                 .role(Role.ADMIN)
                 .warehouseName("본사")
-                .build()).getId();
-        userCredentialRepository.save(UserCredential.builder()
+                .build();
+        admin.activate();
+        adminId = userRepository.save(admin).getId();
+        UserCredential credential = UserCredential.builder()
                 .userId(adminId)
                 .passwordHash(passwordEncoder.encode(ADMIN_PASSWORD))
-                .build());
+                .build();
+        credential.changePassword(credential.getPasswordHash(), Instant.now());
+        userCredentialRepository.save(credential);
         adminToken = accessTokenFrom(login(ADMIN_EMPLOYEE_NUMBER, ADMIN_PASSWORD));
 
         given(inventoryWarehouseClient.getWarehouse(GANGNAM)).willReturn(

@@ -2,6 +2,7 @@ package com.preber.erpuser.auth.api.controller;
 
 import com.preber.erpcommon.web.response.ErpResponse;
 import com.preber.erpuser.auth.api.cookie.RefreshTokenCookieFactory;
+import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
@@ -15,15 +16,19 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 로그인, 재발급 로그아웃
- * 세 경로 모두 erp.security.permit-paths에 있어 access token 없이 호출
+ * 로그인, 재발급, 로그아웃, 비밀번호 변경
+ * 로그인, 재발급, 로그아웃은 erp.security.permit-paths에 있어 access token 없이 호출
+ * 비밀번호 변경은 access token이 필요하고, 비밀번호 변경이 필요한 토큰으로도 호출할 수 있다.
  * 접속 IP는 server.forward-headers-strategy=native로 Tomcat이 신뢰하는 프록시를 건너뛰고 계산한 값(getRemoteAddr)을 사용
  */
 @Tag(name = "인증", description = "로그인, 토큰 재발급, 로그아웃 API")
@@ -102,6 +107,31 @@ public class AuthController {
         authService.logout(refreshToken);
         httpResponse.addHeader(HttpHeaders.SET_COOKIE, refreshTokenCookieFactory.expire().toString());
         return ErpResponse.noContent();
+    }
+
+    @Operation(
+            summary = "비밀번호 변경 (AU-04)",
+            description = """
+                    - 허용 권한: 로그인한 모든 사용자 (비밀번호 변경이 필요한 토큰 포함)
+                    - 새 비밀번호: 8~64자(설정 erp.password-policy), 영문과 숫자 각 1자 이상, UTF-8 72바이트 이하
+                    - PENDING 계정은 ACTIVE가 된다
+                    - 모든 Refresh Token을 폐기하고(다른 기기 로그아웃) 새 Access Token과 Refresh Token 쿠키를 내려준다
+                    - 새 비밀번호 확인 입력값 일치는 화면에서 검사한다
+                    """
+    )
+    @ApiResponse(responseCode = "200", description = "변경 성공 (로그인 응답과 같은 형식, passwordChangeRequired=false)")
+    @ApiResponse(responseCode = "400", description = "INVALID_INPUT_VALUE: 값 누락, INVALID_CURRENT_PASSWORD, PASSWORD_POLICY_VIOLATION, PASSWORD_SAME_AS_CURRENT")
+    @ApiResponse(responseCode = "401", description = "UNAUTHORIZED: 토큰 없음 또는 만료")
+    @ApiResponse(responseCode = "403", description = "ACCOUNT_INACTIVE: 비활성 계정")
+    @PatchMapping("/password")
+    public ErpResponse<LoginResponse> changePassword(
+            @Valid @RequestBody ChangePasswordRequest request,
+            @AuthenticationPrincipal Jwt jwt,
+            HttpServletResponse httpResponse
+    ) {
+        AuthResult result = authService.changePassword(Long.valueOf(jwt.getSubject()), request);
+        setRefreshTokenCookie(httpResponse, result);
+        return ErpResponse.ok(result.response());
     }
 
     private void setRefreshTokenCookie(HttpServletResponse httpResponse, AuthResult result) {
