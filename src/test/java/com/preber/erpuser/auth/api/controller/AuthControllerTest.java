@@ -9,8 +9,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.preber.erpcommon.security.autoconfigure.ErpSecurityAutoConfiguration;
+import com.preber.erpcommon.security.testfixture.TestTokenFactory;
 import com.preber.erpcommon.web.autoconfigure.ErpCommonWebAutoConfiguration;
 import com.preber.erpuser.auth.api.cookie.RefreshTokenCookieFactory;
+import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
@@ -249,6 +251,83 @@ class AuthControllerTest {
 
             assertThat(result).hasStatus(HttpStatus.NO_CONTENT);
             verify(authService).logout(null);
+        }
+    }
+
+    @Nested
+    @DisplayName("비밀번호 변경")
+    class ChangePassword {
+
+        private static final String PASSWORD_PATH = "/api/v1/auth/password";
+        private static final TestTokenFactory TOKENS = TestTokenFactory.fromTestKeys();
+        private static final String BODY = """
+                {"currentPassword": "Tmp8xQ2w7Lk3", "newPassword": "Parts2026!"}
+                """;
+
+        private MvcTestResult change(String body, boolean withToken) {
+            var request = mvc.patch().uri(PASSWORD_PATH).contentType(MediaType.APPLICATION_JSON).content(body);
+            if (withToken) {
+                request.header(HttpHeaders.AUTHORIZATION, "Bearer " + TOKENS.validToken("7", "BRANCH_STAFF"));
+            }
+            return request.exchange();
+        }
+
+        @Test
+        @DisplayName("토큰 sub의 사용자로 변경하고, 새 access token과 refresh 쿠키를 내려준다")
+        void changesPassword() {
+            given(authService.changePassword(eq(7L), any())).willReturn(authResult());
+
+            MvcTestResult result = change(BODY, true);
+
+            assertThat(result).hasStatusOk();
+            assertThat(result).bodyJson().extractingPath("$.data.accessToken").isEqualTo("access-token");
+            assertThat(setCookieHeader(result)).startsWith("refreshToken=" + NEW_REFRESH_TOKEN);
+            verify(authService).changePassword(7L, new ChangePasswordRequest("Tmp8xQ2w7Lk3", "Parts2026!"));
+        }
+
+        @Test
+        @DisplayName("새 비밀번호가 비어 있으면 서비스를 부르지 않고 400 INVALID_INPUT_VALUE")
+        void rejectsBlankNewPassword() {
+            MvcTestResult result = change("""
+                    {"currentPassword": "Tmp8xQ2w7Lk3", "newPassword": ""}
+                    """, true);
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("INVALID_INPUT_VALUE");
+            verifyNoInteractions(authService);
+        }
+
+        @Test
+        @DisplayName("새 비밀번호 규칙 위반은 400 PASSWORD_POLICY_VIOLATION")
+        void mapsPolicyViolation() {
+            given(authService.changePassword(eq(7L), any()))
+                    .willThrow(new UserAuthException(UserAuthErrorCode.PASSWORD_POLICY_VIOLATION));
+
+            MvcTestResult result = change(BODY, true);
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("PASSWORD_POLICY_VIOLATION");
+        }
+
+        @Test
+        @DisplayName("현재 비밀번호가 틀리면 400 INVALID_CURRENT_PASSWORD")
+        void mapsInvalidCurrentPassword() {
+            given(authService.changePassword(eq(7L), any()))
+                    .willThrow(new UserAuthException(UserAuthErrorCode.INVALID_CURRENT_PASSWORD));
+
+            MvcTestResult result = change(BODY, true);
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("INVALID_CURRENT_PASSWORD");
+        }
+
+        @Test
+        @DisplayName("토큰이 없으면 401 UNAUTHORIZED")
+        void rejectsWithoutToken() {
+            MvcTestResult result = change(BODY, false);
+
+            assertThat(result).hasStatus(HttpStatus.UNAUTHORIZED);
+            verifyNoInteractions(authService);
         }
     }
 }

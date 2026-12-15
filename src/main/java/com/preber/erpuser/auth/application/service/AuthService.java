@@ -1,5 +1,6 @@
 package com.preber.erpuser.auth.application.service;
 
+import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
@@ -9,6 +10,7 @@ import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
 import com.preber.erpuser.auth.exception.UserAuthException;
+import com.preber.erpuser.auth.infra.password.PasswordPolicy;
 import com.preber.erpuser.auth.infra.token.AccessToken;
 import com.preber.erpuser.auth.infra.token.AccessTokenIssuer;
 import com.preber.erpuser.auth.infra.token.JwtProperties;
@@ -49,6 +51,7 @@ public class AuthService {
     private final LoginHistoryRepository loginHistoryRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
+    private final PasswordPolicy passwordPolicy;
     private final AccessTokenIssuer accessTokenIssuer;
     private final RefreshTokenGenerator refreshTokenGenerator;
     private final JwtProperties jwtProperties;
@@ -110,6 +113,46 @@ public class AuthService {
         // 같은 계열로 교체하고 만료 시각은 계열 최초 발급 기준을 그대로 이어받는다.
         String newRefreshToken = saveRefreshToken(user.getId(), token.getFamilyId(), token.getExpiresAt());
         return issue(user, credential.isPasswordChangeRequired(), newRefreshToken, token.getExpiresAt());
+    }
+
+    /**
+     * AU-04 비밀번호 변경. PENDING 토큰으로도 호출할 수 있다.
+     * 1. 비활성 계정은 거부 (403 ACCOUNT_INACTIVE). Access Token이 만료 전이라 요청이 들어올 수 있다
+     * 2. 현재 비밀번호 확인 (400 INVALID_CURRENT_PASSWORD), 새 비밀번호 규칙 (400 PASSWORD_POLICY_VIOLATION),
+     *    현재와 같은 비밀번호 거부 (400 PASSWORD_SAME_AS_CURRENT)
+     * 3. 새 해시 저장, 변경 필요 해제, PENDING이면 ACTIVE
+     * 4. 모든 Refresh Token 계열을 폐기하고(다른 기기 로그아웃) 새 계열로 Access, Refresh Token 발급
+     */
+    @Transactional
+    public AuthResult changePassword(Long userId, ChangePasswordRequest request) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UserException(UserErrorCode.USER_NOT_FOUND));
+        if (!user.getStatus().canLogin()) {
+            throw new UserException(UserErrorCode.ACCOUNT_INACTIVE);
+        }
+        UserCredential credential = userCredentialRepository.findById(userId)
+                .orElseThrow(() -> new IllegalStateException("자격 증명이 없는 사용자입니다. userId=" + userId));
+        // 72바이트를 넘는 값은 BCrypt가 비교하지 못하고, 저장된 비밀번호일 수도 없다.
+        if (PasswordPolicy.exceedsBcryptLimit(request.currentPassword())
+                || !passwordEncoder.matches(request.currentPassword(), credential.getPasswordHash())) {
+            throw new UserAuthException(UserAuthErrorCode.INVALID_CURRENT_PASSWORD);
+        }
+        passwordPolicy.validate(request.newPassword());
+        if (request.newPassword().equals(request.currentPassword())) {
+            throw new UserAuthException(UserAuthErrorCode.PASSWORD_SAME_AS_CURRENT);
+        }
+
+        Instant now = clock.instant();
+        credential.changePassword(passwordEncoder.encode(request.newPassword()), now);
+        if (user.getStatus().canActivate()) {
+            user.activate();
+        }
+        // 벌크 UPDATE가 앞의 변경을 먼저 flush하고 영속성 컨텍스트를 비우므로, 엔티티 변경을 모두 마친 뒤 호출한다.
+        refreshTokenRepository.revokeAllByUserId(userId, now);
+
+        Instant refreshTokenExpiresAt = now.plus(jwtProperties.refreshTokenTtl());
+        String refreshToken = saveRefreshToken(userId, UUID.randomUUID(), refreshTokenExpiresAt);
+        return issue(user, false, refreshToken, refreshTokenExpiresAt);
     }
 
     /**
