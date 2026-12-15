@@ -17,10 +17,14 @@ import com.preber.erpuser.user.domain.LoginHistory;
 import com.preber.erpuser.user.domain.User;
 import com.preber.erpuser.user.domain.repository.LoginHistoryRepository;
 import com.preber.erpuser.user.domain.repository.UserRepository;
+import com.preber.erpuser.user.exception.UserErrorCode;
+import com.preber.erpuser.user.exception.UserException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -29,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 로그인, 재발급, 로그아웃
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
@@ -62,8 +67,7 @@ public class AuthService {
         verifyPassword(request.password(), credential);
 
         Instant now = clock.instant();
-        // INACTIVE면 ACCOUNT_INACTIVE(403)
-        // 변경 감지로 last_login_at이 저장
+        // INACTIVE면 ACCOUNT_INACTIVE(403). 변경 감지로 last_login_at이 저장된다.
         user.recordLogin(now);
         loginHistoryRepository.save(LoginHistory.builder()
                 .userId(user.getId())
@@ -76,6 +80,49 @@ public class AuthService {
         Instant refreshTokenExpiresAt = now.plus(jwtProperties.refreshTokenTtl());
         String refreshToken = saveRefreshToken(user.getId(), UUID.randomUUID(), refreshTokenExpiresAt);
         return issue(user, credential.isPasswordChangeRequired(), refreshToken, refreshTokenExpiresAt);
+    }
+
+    /**
+     * RTR 재발급
+     * 실패 응답은 모두 INVALID_REFRESH_TOKEN(401). 재사용 감지는 응답이 아니라 [SECURITY] 로그로만 남긴다.
+     * 재사용 감지, 비활성 계정 경로는 family 폐기 후 예외를 던지므로 이 두 예외로 끝나도 커밋한다.
+     */
+    @Transactional(noRollbackFor = {UserAuthException.class, UserException.class})
+    public AuthResult refresh(String refreshToken, String ipAddress, String userAgent) {
+        RefreshToken token = findRefreshToken(refreshToken);
+        Instant now = clock.instant();
+
+        // 같은 토큰으로 동시에 와도 행 잠금 때문에 한 요청만 1행을 얻는다.
+        if (refreshTokenRepository.markUsedIfUsable(token.getId(), now) == 0) {
+            throw rejectUnusableToken(token.getId(), now, ipAddress, userAgent);
+        }
+
+        // 역할, 소속, 상태는 DB에서 다시 읽어 새 access token에 반영한다.
+        User user = userRepository.findById(token.getUserId())
+                .orElseThrow(() -> new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN));
+        if (!user.getStatus().canLogin()) {
+            refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
+            throw new UserException(UserErrorCode.ACCOUNT_INACTIVE);
+        }
+        UserCredential credential = userCredentialRepository.findById(user.getId())
+                .orElseThrow(() -> new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN));
+
+        // 같은 계열로 교체하고 만료 시각은 계열 최초 발급 기준을 그대로 이어받는다.
+        String newRefreshToken = saveRefreshToken(user.getId(), token.getFamilyId(), token.getExpiresAt());
+        return issue(user, credential.isPasswordChangeRequired(), newRefreshToken, token.getExpiresAt());
+    }
+
+    /**
+     * 로그아웃. 토큰이 속한 계열 전체를 폐기한다.
+     * 쿠키가 없거나 모르는 토큰이어도 그대로 끝낸다(여러 번 호출해도 결과 같음).
+     */
+    @Transactional
+    public void logout(String refreshToken) {
+        if (isBlank(refreshToken)) {
+            return;
+        }
+        refreshTokenRepository.findByTokenHash(refreshTokenGenerator.hash(refreshToken))
+                .ifPresent(token -> refreshTokenRepository.revokeFamily(token.getFamilyId(), clock.instant()));
     }
 
     // 사번이 없으면 null
@@ -95,8 +142,43 @@ public class AuthService {
         }
     }
 
+    private RefreshToken findRefreshToken(String refreshToken) {
+        if (isBlank(refreshToken)) {
+            log.debug("refresh 거부: 쿠키 없음");
+            throw new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+        return refreshTokenRepository.findByTokenHash(refreshTokenGenerator.hash(refreshToken))
+                .orElseThrow(() -> {
+                    log.debug("refresh 거부: 등록되지 않은 토큰");
+                    return new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
+                });
+    }
+
+    /**
+     * markUsedIfUsable이 0행일 때 이유를 판단해 로그를 남기고, 던질 예외를 돌려준다.
+     * markUsedIfUsable이 영속성 컨텍스트를 비웠으므로 토큰을 DB에서 다시 읽어 최신 used_at을 본다.
+     */
+    private UserAuthException rejectUnusableToken(Long tokenId, Instant now, String ipAddress, String userAgent) {
+        RefreshToken current = refreshTokenRepository.findById(tokenId).orElse(null);
+        if (current == null || !current.isUsed()) {
+            log.debug("refresh 거부: 폐기 또는 만료된 토큰. tokenId={}", tokenId);
+            return new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+
+        Duration elapsed = Duration.between(current.getUsedAt(), now);
+        if (elapsed.compareTo(jwtProperties.refreshReuseGrace()) <= 0) {
+            // 여러 탭의 동시 재발급, 응답 유실 재전송 같은 정상 중복 요청
+            log.info("refresh 거부: 유예 시간 안의 중복 요청. tokenId={}, elapsedMs={}", tokenId, elapsed.toMillis());
+            return new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
+        }
+
+        refreshTokenRepository.revokeFamily(current.getFamilyId(), now);
+        log.warn("[SECURITY] refresh token 재사용 감지, 계열 폐기. userId={}, familyId={}, tokenId={}, elapsedMs={}, ip={}, userAgent={}",
+                current.getUserId(), current.getFamilyId(), tokenId, elapsed.toMillis(), ipAddress, userAgent);
+        return new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
+    }
+
     // DB에는 해시만 저장하고 원문은 쿠키로 내려보내도록 반환
-    // 재발급도 같은 메서드를 사용
     private String saveRefreshToken(Long userId, UUID familyId, Instant expiresAt) {
         String refreshToken = refreshTokenGenerator.generate();
         refreshTokenRepository.save(RefreshToken.builder()
@@ -112,5 +194,9 @@ public class AuthService {
         AccessToken accessToken = accessTokenIssuer.issue(user, passwordChangeRequired);
         LoginResponse response = LoginResponse.of(accessToken, user, passwordChangeRequired);
         return new AuthResult(response, refreshToken, refreshTokenExpiresAt);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }
