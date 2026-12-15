@@ -17,6 +17,7 @@ import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
 import com.preber.erpuser.auth.application.service.AuthService;
+import com.preber.erpuser.auth.domain.LoginAffiliation;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
 import com.preber.erpuser.auth.exception.UserAuthException;
 import com.preber.erpuser.auth.infra.token.JwtKeyConfig;
@@ -32,6 +33,8 @@ import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -104,7 +107,7 @@ class AuthControllerTest {
             given(authService.login(any(LoginRequest.class), eq(IP_ADDRESS), eq(USER_AGENT))).willReturn(authResult());
 
             MvcTestResult result = login("""
-                    {"employeeNumber": " BR001 ", "password": "Password1!"}
+                    {"employeeNumber": " BR001 ", "password": "Password1!", "affiliation": "BRANCH"}
                     """);
 
             assertThat(result).hasStatusOk();
@@ -120,13 +123,43 @@ class AuthControllerTest {
             ArgumentCaptor<LoginRequest> captor = ArgumentCaptor.forClass(LoginRequest.class);
             verify(authService).login(captor.capture(), eq(IP_ADDRESS), eq(USER_AGENT));
             assertThat(captor.getValue().employeeNumber()).isEqualTo("BR001");
+            assertThat(captor.getValue().affiliation()).isEqualTo(LoginAffiliation.BRANCH);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "{\"employeeNumber\": \"BR001\", \"password\": \"Password1!\"}",
+                "{\"employeeNumber\": \"BR001\", \"password\": \"Password1!\", \"affiliation\": \"UNKNOWN\"}"
+        })
+        @DisplayName("소속이 없거나 ADMIN, HQ, BRANCH가 아니면 400 INVALID_INPUT_VALUE이고 서비스를 호출하지 않는다")
+        void rejectsMissingOrUnknownAffiliation(String body) {
+            MvcTestResult result = login(body);
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("INVALID_INPUT_VALUE");
+            verifyNoInteractions(authService);
+        }
+
+        @Test
+        @DisplayName("고른 소속이 계정과 다르면 401 AFFILIATION_MISMATCH이고 쿠키를 내리지 않는다")
+        void rejectsAffiliationMismatch() {
+            given(authService.login(any(LoginRequest.class), any(), any()))
+                    .willThrow(new UserAuthException(UserAuthErrorCode.AFFILIATION_MISMATCH));
+
+            MvcTestResult result = login("""
+                    {"employeeNumber": "BR001", "password": "Password1!", "affiliation": "HQ"}
+                    """);
+
+            assertThat(result).hasStatus(HttpStatus.UNAUTHORIZED);
+            assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("AFFILIATION_MISMATCH");
+            assertThat(setCookieHeader(result)).isNull();
         }
 
         @Test
         @DisplayName("사번이 비어 있으면 400 INVALID_INPUT_VALUE이고 서비스를 호출하지 않는다")
         void rejectsBlankEmployeeNumber() {
             MvcTestResult result = login("""
-                    {"employeeNumber": "  ", "password": "Password1!"}
+                    {"employeeNumber": "  ", "password": "Password1!", "affiliation": "BRANCH"}
                     """);
 
             assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
@@ -141,7 +174,7 @@ class AuthControllerTest {
                     .willThrow(new UserAuthException(UserAuthErrorCode.INVALID_CREDENTIALS));
 
             MvcTestResult result = login("""
-                    {"employeeNumber": "BR001", "password": "wrong"}
+                    {"employeeNumber": "BR001", "password": "wrong", "affiliation": "BRANCH"}
                     """);
 
             assertThat(result).hasStatus(HttpStatus.UNAUTHORIZED);
@@ -157,7 +190,7 @@ class AuthControllerTest {
                     .willThrow(new UserException(UserErrorCode.ACCOUNT_INACTIVE));
 
             MvcTestResult result = login("""
-                    {"employeeNumber": "BR001", "password": "Password1!"}
+                    {"employeeNumber": "BR001", "password": "Password1!", "affiliation": "BRANCH"}
                     """);
 
             assertThat(result).hasStatus(HttpStatus.FORBIDDEN);

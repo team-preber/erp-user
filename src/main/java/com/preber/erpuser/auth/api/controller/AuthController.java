@@ -44,14 +44,15 @@ public class AuthController {
             summary = "로그인",
             description = """
                     - 허용 권한: 공개
-                    - 사번과 비밀번호로 로그인한다
+                    - 사번, 비밀번호와 로그인 화면에서 고른 소속(ADMIN, HQ, BRANCH)으로 로그인한다
+                    - 소속은 역할로 판단한다: ADMIN은 ADMIN, HQ는 HQ_MANAGER와 HQ_STAFF, BRANCH는 BRANCH_MANAGER와 BRANCH_STAFF
                     - Access Token은 응답 본문, Refresh Token은 HttpOnly 쿠키(refreshToken, Path=/api/v1/auth)로 반환
                     - passwordChangeRequired가 true면 비밀번호 변경 화면으로 이동
                     """
     )
     @ApiResponse(responseCode = "200", description = "로그인 성공")
-    @ApiResponse(responseCode = "400", description = "INVALID_INPUT_VALUE: 사번 또는 비밀번호 누락, 사번 20자 초과")
-    @ApiResponse(responseCode = "401", description = "INVALID_CREDENTIALS: 사번이 없거나 비밀번호 불일치")
+    @ApiResponse(responseCode = "400", description = "INVALID_INPUT_VALUE: 사번, 비밀번호, 소속 누락, 사번 20자 초과")
+    @ApiResponse(responseCode = "401", description = "INVALID_CREDENTIALS: 사번이 없거나 비밀번호 불일치, AFFILIATION_MISMATCH: 고른 소속과 계정 역할이 다름")
     @ApiResponse(responseCode = "403", description = "ACCOUNT_INACTIVE: 비활성 계정")
     @PostMapping("/login")
     public ErpResponse<LoginResponse> login(

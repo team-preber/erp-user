@@ -105,7 +105,7 @@ class AuthApiIntegrationTest {
         return mvc.post().uri(LOGIN_PATH)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                        {"employeeNumber": "%s", "password": "%s"}
+                        {"employeeNumber": "%s", "password": "%s", "affiliation": "BRANCH"}
                         """.formatted(EMPLOYEE_NUMBER, password))
                 .exchange();
     }
@@ -172,6 +172,24 @@ class AuthApiIntegrationTest {
             Integer histories = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM login_histories WHERE user_id = ?", Integer.class, userId);
             assertThat(histories).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("지점 계정이 본사를 고르면 401 AFFILIATION_MISMATCH 이고 토큰, 로그인 기록, 마지막 로그인 시각을 남기지 않는다")
+        void rejectsAffiliationMismatch() {
+            MvcTestResult result = mvc.post().uri(LOGIN_PATH)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"employeeNumber": "%s", "password": "%s", "affiliation": "HQ"}
+                            """.formatted(EMPLOYEE_NUMBER, PASSWORD))
+                    .exchange();
+
+            assertErrorCode(result, HttpStatus.UNAUTHORIZED, "AFFILIATION_MISMATCH");
+            assertThat(result.getResponse().getHeader(HttpHeaders.SET_COOKIE)).isNull();
+            assertThat(refreshTokenRows()).isEmpty();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM login_histories WHERE user_id = ?", Integer.class, userId)).isZero();
+            assertThat(userRepository.findById(userId).orElseThrow().getLastLoginAt()).isNull();
         }
 
         @Test
