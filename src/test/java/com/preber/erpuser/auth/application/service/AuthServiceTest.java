@@ -11,6 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static com.preber.erpuser.auth.domain.fixture.RefreshTokenFixture.usedRefreshTokenWithId;
 
 import com.preber.erpcommon.web.exception.BusinessException;
 import com.preber.erpcommon.web.exception.ErrorCode;
@@ -273,9 +274,7 @@ class AuthServiceTest {
         }
 
         private RefreshToken usedAt(Instant usedAt) {
-            RefreshToken current = storedToken();
-            current.markUsed(usedAt);
-            return current;
+            return usedRefreshTokenWithId(TOKEN_ID, USER_ID, refreshTokenGenerator.hash(RAW_TOKEN), FAMILY_ID, FAMILY_EXPIRES_AT, usedAt);
         }
 
         @Nested

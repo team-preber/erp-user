@@ -1,7 +1,5 @@
 package com.preber.erpuser.auth.domain;
 
-import com.preber.erpuser.auth.exception.UserAuthErrorCode;
-import com.preber.erpuser.auth.exception.UserAuthException;
 import com.preber.erpuser.global.entity.BaseCreatedEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -11,7 +9,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
-import java.util.Objects;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -82,16 +79,6 @@ public class RefreshToken extends BaseCreatedEntity {
 
     public boolean isRevoked() {
         return revokedAt != null;
-    }
-
-    // 교체 발급에 쓰였음을 표시하는 메서드
-    // 이미 쓰인 토큰이면 거부
-    // 응답은 INVALID_REFRESH_TOKEN 하나로 통일하고, 유예 10초 판단과 [SECURITY] 로그는 서비스가 담당
-    public void markUsed(Instant now) {
-        if (isUsed()) {
-            throw new UserAuthException(UserAuthErrorCode.INVALID_REFRESH_TOKEN);
-        }
-        this.usedAt = now;
     }
 
     // 토큰 폐기 메서드
