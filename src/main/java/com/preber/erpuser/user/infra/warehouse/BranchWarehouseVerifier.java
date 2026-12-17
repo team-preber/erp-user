@@ -1,5 +1,6 @@
 package com.preber.erpuser.user.infra.warehouse;
 
+import com.preber.erpcommon.web.response.ErpResponse;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import feign.FeignException;
@@ -31,12 +32,12 @@ public class BranchWarehouseVerifier {
 
     private InventoryWarehouse fetch(Long warehouseId) {
         try {
-            InventoryResponse<InventoryWarehouse> response = inventoryWarehouseClient.getWarehouse(warehouseId);
-            if (response == null || response.data() == null) {
+            ErpResponse<InventoryWarehouse> response = inventoryWarehouseClient.getWarehouse(warehouseId);
+            if (response == null || response.getData() == null) {
                 log.warn("Inventory 창고 조회 응답 본문 없음. warehouseId={}", warehouseId);
                 throw new UserException(UserErrorCode.INVENTORY_UNAVAILABLE);
             }
-            return response.data();
+            return response.getData();
         } catch (FeignException exception) {
             if (isNotFound(exception)) {
                 throw new UserException(UserErrorCode.INVALID_TENANCY);

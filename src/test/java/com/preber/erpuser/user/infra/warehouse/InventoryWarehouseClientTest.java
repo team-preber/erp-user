@@ -3,6 +3,7 @@ package com.preber.erpuser.user.infra.warehouse;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.preber.erpcommon.testsupport.container.EnablePostgresTestContainer;
+import com.preber.erpcommon.web.response.ErpResponse;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -87,10 +88,10 @@ class InventoryWarehouseClientTest {
         incoming.addHeader(HttpHeaders.AUTHORIZATION, "Bearer admin-token");
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(incoming));
 
-        InventoryResponse<InventoryWarehouse> response = client.getWarehouse(102L);
+        ErpResponse<InventoryWarehouse> response = client.getWarehouse(102L);
 
-        assertThat(response.data()).isEqualTo(new InventoryWarehouse(102L, "강남 지점", "BRANCH", true));
-        assertThat(response.data().isActiveBranch()).isTrue();
+        assertThat(response.getData()).isEqualTo(new InventoryWarehouse(102L, "강남 지점", "BRANCH", true));
+        assertThat(response.getData().isActiveBranch()).isTrue();
         assertThat(RECEIVED_PATH.get()).isEqualTo("/api/v1/warehouses/102");
         assertThat(RECEIVED_AUTHORIZATION.get()).isEqualTo("Bearer admin-token");
     }

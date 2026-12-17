@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.BDDMockito.given;
 
+import com.preber.erpcommon.web.response.ErpResponse;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import feign.FeignException;
@@ -37,7 +38,7 @@ class BranchWarehouseVerifierTest {
 
     private void givenWarehouse(String type, boolean active) {
         given(inventoryWarehouseClient.getWarehouse(WAREHOUSE_ID)).willReturn(
-                new InventoryResponse<>(200, "OK", new InventoryWarehouse(WAREHOUSE_ID, "강남 지점", type, active)));
+                ErpResponse.ok(new InventoryWarehouse(WAREHOUSE_ID, "강남 지점", type, active)));
     }
 
     private void givenInventoryStatus(int status) {

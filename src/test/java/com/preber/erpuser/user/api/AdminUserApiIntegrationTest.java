@@ -5,13 +5,13 @@ import static org.mockito.BDDMockito.given;
 
 import com.jayway.jsonpath.JsonPath;
 import com.preber.erpcommon.testsupport.container.EnablePostgresTestContainer;
+import com.preber.erpcommon.web.response.ErpResponse;
 import com.preber.erpuser.auth.api.cookie.RefreshTokenCookieFactory;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.user.domain.Role;
 import com.preber.erpuser.user.domain.User;
 import com.preber.erpuser.user.domain.repository.UserRepository;
-import com.preber.erpuser.user.infra.warehouse.InventoryResponse;
 import com.preber.erpuser.user.infra.warehouse.InventoryWarehouse;
 import com.preber.erpuser.user.infra.warehouse.InventoryWarehouseClient;
 import jakarta.servlet.http.Cookie;
@@ -97,7 +97,7 @@ class AdminUserApiIntegrationTest {
         adminToken = accessTokenFrom(login(ADMIN_EMPLOYEE_NUMBER, ADMIN_PASSWORD, "ADMIN"));
 
         given(inventoryWarehouseClient.getWarehouse(GANGNAM)).willReturn(
-                new InventoryResponse<>(200, "OK", new InventoryWarehouse(GANGNAM, "강남 지점", "BRANCH", true)));
+                ErpResponse.ok(new InventoryWarehouse(GANGNAM, "강남 지점", "BRANCH", true)));
     }
 
     // MockMvc 요청은 각자 커밋되므로 테스트 트랜잭션 롤백 대신 직접 지운다.
