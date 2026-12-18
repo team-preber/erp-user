@@ -14,27 +14,32 @@ import feign.Response;
 import feign.RetryableException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
 class BranchWarehouseVerifierTest {
 
     private static final Long WAREHOUSE_ID = 102L;
     private static final Request REQUEST = Request.create(
-            HttpMethod.GET, "/api/v1/warehouses/102", Map.of(), null, StandardCharsets.UTF_8, null);
+            HttpMethod.GET, "/internal/v1/warehouses/102", Map.of(), null, StandardCharsets.UTF_8, null);
 
     @Mock
     private InventoryWarehouseClient inventoryWarehouseClient;
 
-    @InjectMocks
     private BranchWarehouseVerifier verifier;
+
+    @BeforeEach
+    void setUp() {
+        verifier = new BranchWarehouseVerifier(inventoryWarehouseClient, JsonMapper.builder().build());
+    }
 
     private void givenWarehouse(String type, boolean active) {
         given(inventoryWarehouseClient.getWarehouse(WAREHOUSE_ID)).willReturn(
@@ -47,6 +52,18 @@ class BranchWarehouseVerifierTest {
                 .reason("error")
                 .request(REQUEST)
                 .headers(Map.of())
+                .build();
+        given(inventoryWarehouseClient.getWarehouse(WAREHOUSE_ID))
+                .willThrow(FeignException.errorStatus("InventoryWarehouseClient#getWarehouse", response));
+    }
+
+    private void givenInventoryNotFound(String code) {
+        Response response = Response.builder()
+                .status(404)
+                .reason("error")
+                .request(REQUEST)
+                .headers(Map.of())
+                .body("{\"code\":\"" + code + "\"}", StandardCharsets.UTF_8)
                 .build();
         given(inventoryWarehouseClient.getWarehouse(WAREHOUSE_ID))
                 .willThrow(FeignException.errorStatus("InventoryWarehouseClient#getWarehouse", response));
@@ -84,11 +101,19 @@ class BranchWarehouseVerifierTest {
     }
 
     @Test
-    @DisplayName("Inventory가 404(창고 없음)면 INVALID_TENANCY")
+    @DisplayName("404 본문 코드가 WAREHOUSE_NOT_FOUND면 INVALID_TENANCY")
     void rejectsUnknownWarehouse() {
-        givenInventoryStatus(404);
+        givenInventoryNotFound("WAREHOUSE_NOT_FOUND");
 
         assertErrorCode(catchThrowable(() -> verifier.verify(WAREHOUSE_ID)), UserErrorCode.INVALID_TENANCY);
+    }
+
+    @Test
+    @DisplayName("404 본문 코드가 WAREHOUSE_NOT_FOUND가 아니면(경로 없음 등) INVENTORY_UNAVAILABLE")
+    void treatsOtherNotFoundAsUnavailable() {
+        givenInventoryNotFound("NOT_FOUND");
+
+        assertErrorCode(catchThrowable(() -> verifier.verify(WAREHOUSE_ID)), UserErrorCode.INVENTORY_UNAVAILABLE);
     }
 
     @ParameterizedTest(name = "Inventory {0}")

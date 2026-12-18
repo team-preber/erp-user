@@ -40,18 +40,17 @@ class InventoryWarehouseClientTest {
     @Autowired
     private InventoryWarehouseClient client;
 
-    // GET /api/v1/warehouses/{id} 에 Inventory와 같은 모양의 응답을 준다.
+    // GET /internal/v1/warehouses/{id} 에 Inventory와 같은 모양의 응답을 준다.
     private static HttpServer startInventory() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-            server.createContext("/api/v1/warehouses/", exchange -> {
+            server.createContext("/internal/v1/warehouses/", exchange -> {
                 RECEIVED_PATH.set(exchange.getRequestURI().getPath());
                 RECEIVED_AUTHORIZATION.set(exchange.getRequestHeaders().getFirst(HttpHeaders.AUTHORIZATION));
                 byte[] body = """
                         {"status":200,"code":"OK","message":"요청이 성공했습니다.","data":{
                           "id":102,"code":"WH-BR-001","name":"강남 지점","type":"BRANCH",
-                          "supplyWarehouseId":1,"supplyWarehouseCode":"WH-HQ-001","supplyWarehouseName":"서울 창고",
-                          "address":"서울특별시 강남구","active":true}}
+                          "active":true}}
                         """.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
@@ -92,7 +91,7 @@ class InventoryWarehouseClientTest {
 
         assertThat(response.getData()).isEqualTo(new InventoryWarehouse(102L, "강남 지점", "BRANCH", true));
         assertThat(response.getData().isActiveBranch()).isTrue();
-        assertThat(RECEIVED_PATH.get()).isEqualTo("/api/v1/warehouses/102");
+        assertThat(RECEIVED_PATH.get()).isEqualTo("/internal/v1/warehouses/102");
         assertThat(RECEIVED_AUTHORIZATION.get()).isEqualTo("Bearer admin-token");
     }
 }
