@@ -16,7 +16,7 @@ public class PasswordChangeRequiredConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new PasswordChangeRequiredInterceptor())
-                .addPathPatterns("/api/**")
+                .addPathPatterns("/api/**", "/internal/**")
                 .excludePathPatterns("/api/v1/auth/**", "/api/v1/users/me");
     }
 }
