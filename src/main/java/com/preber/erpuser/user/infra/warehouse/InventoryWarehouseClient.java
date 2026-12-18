@@ -1,5 +1,6 @@
 package com.preber.erpuser.user.infra.warehouse;
 
+import com.preber.erpcommon.web.response.ErpResponse;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,5 +19,5 @@ import org.springframework.web.bind.annotation.PathVariable;
 public interface InventoryWarehouseClient {
 
     @GetMapping("/{warehouseId}")
-    InventoryResponse<InventoryWarehouse> getWarehouse(@PathVariable("warehouseId") Long warehouseId);
+    ErpResponse<InventoryWarehouse> getWarehouse(@PathVariable("warehouseId") Long warehouseId);
 }
