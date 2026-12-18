@@ -7,9 +7,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.preber.erpcommon.security.autoconfigure.ErpSecurityAutoConfiguration;
 import com.preber.erpcommon.security.testfixture.TestTokenFactory;
 import com.preber.erpcommon.web.autoconfigure.ErpCommonWebAutoConfiguration;
+import com.preber.erpuser.auth.infra.token.AccessTokenIssuer;
+import com.preber.erpuser.auth.infra.token.JwtKeyConfig;
+import com.preber.erpuser.global.config.ClockConfig;
 import com.preber.erpuser.global.security.BearerTokenResolverConfig;
 import com.preber.erpuser.user.api.dto.response.UserInternalResponse;
 import com.preber.erpuser.user.application.service.UserInternalService;
+import com.preber.erpuser.user.domain.User;
+import com.preber.erpuser.user.domain.fixture.UserFixture;
 import com.preber.erpuser.user.exception.UserErrorCode;
 import com.preber.erpuser.user.exception.UserException;
 import org.junit.jupiter.api.DisplayName;
@@ -26,12 +31,11 @@ import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 /**
- * 사용자 내부 API의 응답 형식, 오류 변환, 역할 검사를 실제 보안 설정으로 확인한다.
- * 호출 서비스가 사용자 토큰을 전달하므로 모든 역할이 허용되고, 알 수 없는 역할만 막힌다.
+ * 사용자 내부 API의 응답 형식, 오류 변환, 역할 검사와 비밀번호 변경 제한을 실제 보안 설정으로 확인한다.
  */
 @WebMvcTest(UserInternalController.class)
 @ImportAutoConfiguration({ErpCommonWebAutoConfiguration.class, ErpSecurityAutoConfiguration.class})
-@Import(BearerTokenResolverConfig.class)
+@Import({JwtKeyConfig.class, AccessTokenIssuer.class, ClockConfig.class, BearerTokenResolverConfig.class})
 @ActiveProfiles("test")
 class UserInternalControllerTest {
 
@@ -39,6 +43,9 @@ class UserInternalControllerTest {
 
     @Autowired
     private MockMvcTester mvc;
+
+    @Autowired
+    private AccessTokenIssuer accessTokenIssuer;
 
     @MockitoBean
     private UserInternalService userInternalService;
@@ -52,7 +59,8 @@ class UserInternalControllerTest {
     void returnsIdNameAndEmployeeNumberForBranchRole() {
         given(userInternalService.getUser(1L)).willReturn(new UserInternalResponse(1L, "박철수", "BR001"));
 
-        MvcTestResult result = get("/internal/v1/users/1", TOKENS.validToken("BRANCH_STAFF"));
+        User caller = UserFixture.branchStaffWithId(12L, "BR012", 102L);
+        MvcTestResult result = get("/internal/v1/users/1", accessTokenIssuer.issue(caller, false).value());
 
         assertThat(result).hasStatus(HttpStatus.OK);
         assertThat(result).bodyJson().extractingPath("$.data.id").isEqualTo(1);
@@ -60,6 +68,18 @@ class UserInternalControllerTest {
         assertThat(result).bodyJson().extractingPath("$.data.employeeNumber").isEqualTo("BR001");
         assertThat(result).bodyJson().doesNotHavePath("$.data.role");
         assertThat(result).bodyJson().doesNotHavePath("$.data.status");
+    }
+
+    @Test
+    @DisplayName("비밀번호 변경이 필요한 토큰은 403 PASSWORD_CHANGE_REQUIRED이며 서비스를 호출하지 않는다")
+    void rejectsPasswordChangeRequiredToken() {
+        User caller = UserFixture.branchStaffWithId(12L, "BR012", 102L);
+
+        MvcTestResult result = get("/internal/v1/users/1", accessTokenIssuer.issue(caller, true).value());
+
+        assertThat(result).hasStatus(HttpStatus.FORBIDDEN);
+        assertThat(result).bodyJson().extractingPath("$.code").isEqualTo("PASSWORD_CHANGE_REQUIRED");
+        verifyNoInteractions(userInternalService);
     }
 
     @Test

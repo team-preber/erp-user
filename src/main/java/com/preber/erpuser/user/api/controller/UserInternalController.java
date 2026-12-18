@@ -16,11 +16,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 다른 서비스가 호출하는 사용자 내부 API. Gateway로 외부에 열지 않는다.
- * 호출 서비스가 요청 사용자의 토큰을 전달하므로 모든 역할에 열고, 명세에 없는 역할만 막는다.
+ * 호출 서비스가 전달한 사용자 토큰의 역할과 비밀번호 변경 필요 여부를 검사한다.
  */
 @Tag(name = "사용자 (내부)", description = "서비스 간 사용자 조회 API")
 @ApiResponse(responseCode = "401", description = "UNAUTHORIZED: 토큰 없음, 만료, 위조")
-@ApiResponse(responseCode = "403", description = "ACCESS_DENIED: 허용 권한에 없는 역할")
+@ApiResponse(responseCode = "403", description = "ACCESS_DENIED: 허용 권한에 없는 역할, PASSWORD_CHANGE_REQUIRED: 비밀번호 변경 필요")
 @RestController
 @RequestMapping("/internal/v1/users")
 @RequiredArgsConstructor
