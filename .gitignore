@@ -38,3 +38,9 @@ out/
 
 ### env file ###
 .env
+
+### 인증 키 ###
+/keys/
+
+### env ###
+.env

@@ -1,3 +1,92 @@
 spring:
   application:
     name: erp-user
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/erp_user}
+    username: ${DB_USERNAME:erp}
+    password: ${DB_PASSWORD:erp}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # 스키마는 Flyway만 만들고, JPA는 엔티티와 맞는지 검사만 수행
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+
+  cloud:
+    openfeign:
+      client:
+        config:
+          # Inventory 창고 조회. 사용자 등록, 수정 요청 안에서 부르므로 오래 기다리지 않는다.
+          inventory-warehouse:
+            connect-timeout: 2000
+            read-timeout: 3000
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          public-key-location: ${erp.jwt.public-key-location}
+          audiences: erp-api
+
+server:
+  port: ${SERVER_PORT:8081}
+  # X-Forwarded-For를 오른쪽부터 읽어 내부망 프록시를 건너 뛴 첫 위부 IP를 getRemoteAddr()로 사용
+  # 클라이언트가 X-Forwarded-For를 조작해 보내도 왼쪽값이므로 반영되지 않음
+  forward-headers-strategy: native
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+
+  instance:
+    prefer-ip-address: true
+    # 갱신 주기와 만료 시간
+    # 강제 종료된 인스턴스가 빨리 빠지도록 줄임
+    lease-renewal-interval-in-seconds: 10
+    lease-expiration-duration-in-seconds: 30
+
+
+erp:
+  swagger:
+    title: ERP User/Auth API
+    version: V1
+    server-url: ${GATEWAY_URL:http://localhost:8080}
+
+  security:
+    issuer: erp-auth
+    permit-paths:
+      - /actuator/health/**
+      - /.well-known/jwks.json
+      - /api/v1/auth/login
+      - /api/v1/auth/refresh
+      - /api/v1/auth/logout
+
+  jwt:
+    issuer: ${erp.security.issuer} #발급 iss와 검증 iss가 어긋나지 않도록 같은 값을 참조
+    audience: erp-api
+    key-id: ${JWT_KEY_ID:erp-auth-1} #JWKS에서 키를 고르는 kid. 키를 바꿀 때 값도 교체
+    private-key-location: ${JWT_PRIVATE_KEY_LOCATION}
+    public-key-location: ${JWT_PUBLIC_KEY_LOCATION}
+    access-token-ttl: 5m #액세스 토큰 유효시간
+    refresh-token-ttl: 7d
+    refresh-reuse-grace: 10s #리프레시 토큰 재사용 허용시간
+
+  # 새 비밀번호 길이 규칙 (AU-04). 최대값은 BCrypt 제한인 72를 넘길 수 없음
+  password-policy:
+    min-length: 8
+    max-length: 64
+
+  # 다른 서비스 호출 주소. 서비스 디스커버리를 쓰기 전까지 주소를 직접 사용
+  clients:
+    inventory:
+      url: ${INVENTORY_URL:http://localhost:8083}
+
+  auth:
+    refresh-cookie:
+      secure: ${REFRESH_COOKIE_SECURE:true} #http로만 띄우는 환경에서만 false
+      same-site: Strict
