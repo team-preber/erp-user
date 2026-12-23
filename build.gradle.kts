@@ -30,7 +30,7 @@ repositories {
 }
 
 // 0.2.0: 응답 Instant를 Asia/Seoul 오프셋 문자열로 직렬화, 테스트 컨테이너 ICU ko-KR 정렬
-val erpCommonVersion = "0.3.0"
+val erpCommonVersion = "0.4.0"
 
 // querydsl-jpa 버전과 JPAQueryFactory 빈은 erp-common-querydsl이 관리한다.
 // annotationProcessor는 전이되지 않으므로 apt만 직접 선언한다. querydsl-apt는 7.8이 최신이다(querydsl-jpa는 7.8.2).
