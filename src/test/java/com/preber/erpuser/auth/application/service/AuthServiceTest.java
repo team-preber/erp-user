@@ -25,6 +25,8 @@ import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
+import com.preber.erpuser.auth.infra.password.PasswordCheckLimiter;
+import com.preber.erpuser.auth.infra.password.PasswordCheckProperties;
 import com.preber.erpuser.auth.infra.password.PasswordPolicy;
 import com.preber.erpuser.auth.infra.password.PasswordPolicyProperties;
 import com.preber.erpuser.auth.infra.token.AccessToken;
@@ -108,6 +110,7 @@ class AuthServiceTest {
     void setUp() {
         authService = new AuthService(userRepository, userCredentialRepository, loginHistoryRepository,
                 refreshTokenRepository, passwordEncoder, new PasswordPolicy(new PasswordPolicyProperties(null, null)),
+                new PasswordCheckLimiter(new PasswordCheckProperties(1, Duration.ofSeconds(1))),
                 accessTokenIssuer, refreshTokenGenerator,
                 PROPERTIES, FIXED_CLOCK, TransactionOperations.withoutTransaction());
         user = branchStaffWithId(USER_ID, EMPLOYEE_NUMBER, WAREHOUSE_ID);

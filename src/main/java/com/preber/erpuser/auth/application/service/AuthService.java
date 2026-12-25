@@ -11,6 +11,7 @@ import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
 import com.preber.erpuser.auth.exception.UserAuthException;
+import com.preber.erpuser.auth.infra.password.PasswordCheckLimiter;
 import com.preber.erpuser.auth.infra.password.PasswordPolicy;
 import com.preber.erpuser.auth.infra.token.AccessToken;
 import com.preber.erpuser.auth.infra.token.AccessTokenIssuer;
@@ -55,6 +56,7 @@ public class AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final PasswordPolicy passwordPolicy;
+    private final PasswordCheckLimiter passwordCheckLimiter;
     private final AccessTokenIssuer accessTokenIssuer;
     private final RefreshTokenGenerator refreshTokenGenerator;
     private final JwtProperties jwtProperties;
@@ -66,14 +68,14 @@ public class AuthService {
      * 2. 사번, 비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
      * 3. 고른 소속과 계정 역할 확인 (AFFILIATION_MISMATCH). 비밀번호를 모르면 계정 구분을 알아낼 수 없도록 비밀번호 확인 뒤에 함
      * 4. 쓰기 트랜잭션 하나에서 completeLogin 실행
-     * BCrypt 비교는 CPU만 오래 쓰므로 그동안 커넥션을 잡지 않는다.
+     * BCrypt 비교는 CPU만 오래 쓰므로 그동안 커넥션을 잡지 않고, 동시에 비교하는 수를 제한한다(넘치면 503 LOGIN_BUSY).
      * 클래스에 @Transactional(readOnly = true)가 있어, NOT_SUPPORTED가 없으면 login 전체가 한 트랜잭션으로 묶인다.
      * 2, 3에서 거절되면 토큰, 로그인 기록, 마지막 로그인 시각을 남기지 않는다.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AuthResult login(LoginRequest request, String ipAddress, String userAgent) {
         LoginAccount account = transactionOperations.execute(status -> findLoginAccount(request.employeeNumber()));
-        verifyPassword(request.password(), account.credential());
+        passwordCheckLimiter.run(() -> verifyPassword(request.password(), account.credential()));
         verifyAffiliation(request.affiliation(), account.user());
 
         Long userId = account.user().getId();
