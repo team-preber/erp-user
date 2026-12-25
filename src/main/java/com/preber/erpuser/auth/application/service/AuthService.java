@@ -4,12 +4,14 @@ import com.preber.erpuser.auth.api.dto.request.ChangePasswordRequest;
 import com.preber.erpuser.auth.api.dto.request.LoginRequest;
 import com.preber.erpuser.auth.api.dto.response.LoginResponse;
 import com.preber.erpuser.auth.application.dto.AuthResult;
+import com.preber.erpuser.auth.domain.LoginAffiliation;
 import com.preber.erpuser.auth.domain.RefreshToken;
 import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
 import com.preber.erpuser.auth.exception.UserAuthException;
+import com.preber.erpuser.auth.infra.password.PasswordCheckLimiter;
 import com.preber.erpuser.auth.infra.password.PasswordPolicy;
 import com.preber.erpuser.auth.infra.token.AccessToken;
 import com.preber.erpuser.auth.infra.token.AccessTokenIssuer;
@@ -30,7 +32,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * 로그인, 재발급, 로그아웃
@@ -52,27 +56,51 @@ public class AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final PasswordPolicy passwordPolicy;
+    private final PasswordCheckLimiter passwordCheckLimiter;
     private final AccessTokenIssuer accessTokenIssuer;
     private final RefreshTokenGenerator refreshTokenGenerator;
     private final JwtProperties jwtProperties;
     private final Clock clock;
+    private final TransactionOperations transactionOperations;
 
     /**
-     * 1. 사번, 비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
-     * 2. 고른 소속과 계정 역할 확인 (AFFILIATION_MISMATCH). 비밀번호를 모르면 계정 구분을 알아낼 수 없도록 비밀번호 확인 뒤에 함
-     * 3. 비활성 계정 거부 (비밀번호가 맞을 때만 ACCOUNT_INACTIVE를 알려줌)
-     * 4. 마지막 로그인 시각, 로그인 기록 저장
-     * 5. access token + 새 계열의 refresh token 발급
+     * 1. 짧은 트랜잭션에서 사용자와 비밀번호 해시를 읽고 DB 커넥션을 돌려준다
+     * 2. 사번, 비밀번호 확인 (사번 없음, 비밀번호 틀림 모두 INVALID_CREDENTIALS)
+     * 3. 고른 소속과 계정 역할 확인 (AFFILIATION_MISMATCH). 비밀번호를 모르면 계정 구분을 알아낼 수 없도록 비밀번호 확인 뒤에 함
+     * 4. 쓰기 트랜잭션 하나에서 completeLogin 실행
+     * BCrypt 비교는 CPU만 오래 쓰므로 그동안 커넥션을 잡지 않고, 동시에 비교하는 수를 제한한다(넘치면 503 LOGIN_BUSY).
+     * 클래스에 @Transactional(readOnly = true)가 있어, NOT_SUPPORTED가 없으면 login 전체가 한 트랜잭션으로 묶인다.
      * 2, 3에서 거절되면 토큰, 로그인 기록, 마지막 로그인 시각을 남기지 않는다.
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AuthResult login(LoginRequest request, String ipAddress, String userAgent) {
-        User user = userRepository.findByEmployeeNumber(request.employeeNumber()).orElse(null);
-        UserCredential credential = findCredential(user);
-        verifyPassword(request.password(), credential);
-        if (!request.affiliation().matches(user.getRole())) {
-            throw new UserAuthException(UserAuthErrorCode.AFFILIATION_MISMATCH);
+        LoginAccount account = transactionOperations.execute(status -> findLoginAccount(request.employeeNumber()));
+        passwordCheckLimiter.run(() -> verifyPassword(request.password(), account.credential()));
+        verifyAffiliation(request.affiliation(), account.user());
+
+        Long userId = account.user().getId();
+        String verifiedPasswordHash = account.credential().getPasswordHash();
+        return transactionOperations.execute(status ->
+                completeLogin(userId, verifiedPasswordHash, request.affiliation(), ipAddress, userAgent));
+    }
+
+    /**
+     * 1. 비밀번호 비교 중에 바뀐 값이 있을 수 있어 사용자와 자격 증명을 다시 읽는다
+     *    해시가 검증한 값과 다르면 INVALID_CREDENTIALS, 역할이 바뀌어 소속이 다르면 AFFILIATION_MISMATCH
+     * 2. 비활성 계정 거부 (비밀번호가 맞을 때만 ACCOUNT_INACTIVE를 알려줌)
+     * 3. 마지막 로그인 시각, 로그인 기록 저장
+     * 4. access token + 새 계열의 refresh token 발급
+     */
+    private AuthResult completeLogin(Long userId, String verifiedPasswordHash, LoginAffiliation affiliation,
+                                     String ipAddress, String userAgent) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UserAuthException(UserAuthErrorCode.INVALID_CREDENTIALS));
+        UserCredential credential = userCredentialRepository.findById(userId)
+                .orElseThrow(() -> new UserAuthException(UserAuthErrorCode.INVALID_CREDENTIALS));
+        if (!credential.getPasswordHash().equals(verifiedPasswordHash)) {
+            throw new UserAuthException(UserAuthErrorCode.INVALID_CREDENTIALS);
         }
+        verifyAffiliation(affiliation, user);
 
         Instant now = clock.instant();
         // INACTIVE면 ACCOUNT_INACTIVE(403). 변경 감지로 last_login_at이 저장된다.
@@ -173,13 +201,14 @@ public class AuthService {
                 .ifPresent(token -> refreshTokenRepository.revokeFamily(token.getFamilyId(), clock.instant()));
     }
 
-    // 사번이 없으면 null
+    // 사번이 없으면 user와 credential 모두 null
     // 비교 단계에서 더미 해시로 같은 비용을 들인 뒤 실패로 처리
-    private UserCredential findCredential(User user) {
+    private LoginAccount findLoginAccount(String employeeNumber) {
+        User user = userRepository.findByEmployeeNumber(employeeNumber).orElse(null);
         if (user == null) {
-            return null;
+            return new LoginAccount(null, null);
         }
-        return userCredentialRepository.findById(user.getId()).orElse(null);
+        return new LoginAccount(user, userCredentialRepository.findById(user.getId()).orElse(null));
     }
 
     private void verifyPassword(String rawPassword, UserCredential credential) {
@@ -187,6 +216,12 @@ public class AuthService {
         boolean matched = passwordEncoder.matches(rawPassword, passwordHash);
         if (credential == null || !matched) {
             throw new UserAuthException(UserAuthErrorCode.INVALID_CREDENTIALS);
+        }
+    }
+
+    private static void verifyAffiliation(LoginAffiliation affiliation, User user) {
+        if (!affiliation.matches(user.getRole())) {
+            throw new UserAuthException(UserAuthErrorCode.AFFILIATION_MISMATCH);
         }
     }
 
@@ -246,5 +281,9 @@ public class AuthService {
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    // 비밀번호를 비교하려고 읽은 값. 트랜잭션이 끝난 뒤의 엔티티라 저장에는 쓰지 않는다.
+    private record LoginAccount(User user, UserCredential credential) {
     }
 }

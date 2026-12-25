@@ -29,7 +29,11 @@ public enum UserAuthErrorCode implements ErrorCode {
     // 401 UNAUTHORIZED
     // refresh 실패(없음, 만료, 폐기, 재사용)모두 이 코드 하나로 통일하여 응답.
     // 재사용 의심은 서버 로그로 기록
-    INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "로그인이 만료되었습니다. 다시 로그인해주세요.");
+    INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "로그인이 만료되었습니다. 다시 로그인해주세요."),
+
+    // 503 SERVICE_UNAVAILABLE
+    // 로그인이 몰려 비밀번호 비교 차례를 기다리다 제한 시간을 넘김
+    LOGIN_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "LOGIN_BUSY", "로그인 요청이 많습니다. 잠시 후 다시 시도해 주세요.");
 
     private final HttpStatus status;
     private final String code;

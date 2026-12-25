@@ -6,6 +6,11 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/erp_user}
     username: ${DB_USERNAME:erp}
     password: ${DB_PASSWORD:erp}
+    hikari:
+      # Gateway가 10초에 응답을 끊으므로 커넥션을 더 오래 기다려도 결과를 받을 클라이언트가 없음 (기본값 30초)
+      connection-timeout: 3000
+      # connection-timeout보다 짧아야 함 (기본값 5초)
+      validation-timeout: 2000
   jpa:
     open-in-view: false
     hibernate:
@@ -65,6 +70,11 @@ erp:
       - /api/v1/auth/login
       - /api/v1/auth/refresh
       - /api/v1/auth/logout
+
+  # 로그인 비밀번호(BCrypt) 비교의 동시 실행 수와 차례를 기다리는 최대 시간. 넘치면 503 LOGIN_BUSY
+  password-check:
+    max-concurrent: 4
+    wait-timeout: 3s
 
   jwt:
     issuer: ${erp.security.issuer} #발급 iss와 검증 iss가 어긋나지 않도록 같은 값을 참조

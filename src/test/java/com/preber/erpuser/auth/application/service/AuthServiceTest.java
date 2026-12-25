@@ -25,6 +25,8 @@ import com.preber.erpuser.auth.domain.UserCredential;
 import com.preber.erpuser.auth.domain.repository.RefreshTokenRepository;
 import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthErrorCode;
+import com.preber.erpuser.auth.infra.password.PasswordCheckLimiter;
+import com.preber.erpuser.auth.infra.password.PasswordCheckProperties;
 import com.preber.erpuser.auth.infra.password.PasswordPolicy;
 import com.preber.erpuser.auth.infra.password.PasswordPolicyProperties;
 import com.preber.erpuser.auth.infra.token.AccessToken;
@@ -60,6 +62,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionOperations;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
@@ -107,8 +110,9 @@ class AuthServiceTest {
     void setUp() {
         authService = new AuthService(userRepository, userCredentialRepository, loginHistoryRepository,
                 refreshTokenRepository, passwordEncoder, new PasswordPolicy(new PasswordPolicyProperties(null, null)),
+                new PasswordCheckLimiter(new PasswordCheckProperties(1, Duration.ofSeconds(1))),
                 accessTokenIssuer, refreshTokenGenerator,
-                PROPERTIES, FIXED_CLOCK);
+                PROPERTIES, FIXED_CLOCK, TransactionOperations.withoutTransaction());
         user = branchStaffWithId(USER_ID, EMPLOYEE_NUMBER, WAREHOUSE_ID);
     }
 
@@ -140,6 +144,7 @@ class AuthServiceTest {
         @BeforeEach
         void setUp() {
             givenUserWithPassword(PASSWORD);
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
             given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
         }
 
@@ -234,7 +239,9 @@ class AuthServiceTest {
         })
         @DisplayName("역할에 맞는 소속을 고르면 로그인된다")
         void logsInWithMatchingAffiliation(Role role, LoginAffiliation affiliation) {
-            givenUser(userWithRole(role));
+            User loginUser = userWithRole(role);
+            givenUser(loginUser);
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(loginUser));
             given(accessTokenIssuer.issue(any(User.class), anyBoolean())).willReturn(ACCESS_TOKEN);
 
             AuthResult result = authService.login(new LoginRequest(EMPLOYEE_NUMBER, PASSWORD, affiliation),
@@ -314,6 +321,7 @@ class AuthServiceTest {
 
             assertErrorCode(thrown, UserAuthErrorCode.INVALID_CREDENTIALS);
             assertThat(user.getLastLoginAt()).isNull();
+            verify(userRepository, never()).findById(any());
             verify(loginHistoryRepository, never()).save(any());
             verify(refreshTokenRepository, never()).save(any());
         }
@@ -322,6 +330,7 @@ class AuthServiceTest {
         @DisplayName("비밀번호가 맞아도 비활성 계정이면 ACCOUNT_INACTIVE")
         void rejectsInactiveUser() {
             givenUserWithPassword(PASSWORD);
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
             user.deactivate();
 
             Throwable thrown = catchThrowable(() -> authService.login(loginRequest(PASSWORD), IP_ADDRESS, USER_AGENT));
@@ -340,6 +349,63 @@ class AuthServiceTest {
             Throwable thrown = catchThrowable(() -> authService.login(loginRequest("wrong-password"), IP_ADDRESS, USER_AGENT));
 
             assertErrorCode(thrown, UserAuthErrorCode.INVALID_CREDENTIALS);
+        }
+    }
+
+    @Nested
+    @DisplayName("비밀번호를 비교하는 동안 계정이 바뀐 로그인")
+    class LoginWithConcurrentChange {
+
+        private void assertNothingSaved() {
+            verifyNoInteractions(loginHistoryRepository, refreshTokenRepository, accessTokenIssuer);
+        }
+
+        @Test
+        @DisplayName("비밀번호가 바뀌었으면 INVALID_CREDENTIALS이고 토큰과 로그인 기록을 남기지 않는다")
+        void rejectsWhenPasswordChanged() {
+            given(userRepository.findByEmployeeNumber(EMPLOYEE_NUMBER)).willReturn(Optional.of(user));
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(user));
+            given(userCredentialRepository.findById(USER_ID)).willReturn(
+                    Optional.of(credentialWithPassword(PASSWORD)),
+                    Optional.of(credentialWithPassword("NewPassword1!")));
+
+            Throwable thrown = catchThrowable(() -> authService.login(loginRequest(PASSWORD), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserAuthErrorCode.INVALID_CREDENTIALS);
+            assertThat(user.getLastLoginAt()).isNull();
+            assertNothingSaved();
+        }
+
+        @Test
+        @DisplayName("비활성화됐으면 처음 읽은 값이 활성이어도 ACCOUNT_INACTIVE")
+        void rejectsWhenDeactivated() {
+            givenUserWithPassword(PASSWORD);
+            User deactivated = branchStaffWithId(USER_ID, EMPLOYEE_NUMBER, WAREHOUSE_ID);
+            deactivated.deactivate();
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(deactivated));
+
+            Throwable thrown = catchThrowable(() -> authService.login(loginRequest(PASSWORD), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserErrorCode.ACCOUNT_INACTIVE);
+            assertNothingSaved();
+        }
+
+        @Test
+        @DisplayName("역할이 바뀌어 고른 소속과 달라졌으면 AFFILIATION_MISMATCH")
+        void rejectsWhenRoleChanged() {
+            givenUserWithPassword(PASSWORD);
+            User movedToHeadquarters = User.builder()
+                    .employeeNumber(EMPLOYEE_NUMBER)
+                    .name("김사원")
+                    .role(Role.HQ_STAFF)
+                    .warehouseName("본사")
+                    .build();
+            given(userRepository.findById(USER_ID)).willReturn(Optional.of(movedToHeadquarters));
+
+            Throwable thrown = catchThrowable(() -> authService.login(loginRequest(PASSWORD), IP_ADDRESS, USER_AGENT));
+
+            assertErrorCode(thrown, UserAuthErrorCode.AFFILIATION_MISMATCH);
+            assertNothingSaved();
         }
     }
 
