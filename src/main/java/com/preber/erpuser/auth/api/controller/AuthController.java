@@ -54,6 +54,7 @@ public class AuthController {
     @ApiResponse(responseCode = "400", description = "INVALID_INPUT_VALUE: 사번, 비밀번호, 소속 누락, 사번 20자 초과")
     @ApiResponse(responseCode = "401", description = "INVALID_CREDENTIALS: 사번이 없거나 비밀번호 불일치, AFFILIATION_MISMATCH: 고른 소속과 계정 역할이 다름")
     @ApiResponse(responseCode = "403", description = "ACCOUNT_INACTIVE: 비활성 계정")
+    @ApiResponse(responseCode = "503", description = "LOGIN_BUSY: 로그인이 몰려 제한 시간 안에 처리하지 못함")
     @PostMapping("/login")
     public ErpResponse<LoginResponse> login(
             @Valid @RequestBody LoginRequest request,
