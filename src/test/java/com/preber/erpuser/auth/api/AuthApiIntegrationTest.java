@@ -3,6 +3,8 @@ package com.preber.erpuser.auth.api;
 import static com.preber.erpuser.user.domain.fixture.UserFixture.branchStaff;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.willAnswer;
 
 import com.jayway.jsonpath.JsonPath;
 import com.preber.erpcommon.testsupport.container.EnablePostgresTestContainer;
@@ -13,8 +15,11 @@ import com.preber.erpuser.auth.domain.repository.UserCredentialRepository;
 import com.preber.erpuser.auth.exception.UserAuthException;
 import com.preber.erpuser.user.domain.User;
 import com.preber.erpuser.user.domain.repository.UserRepository;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -22,6 +27,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,8 +46,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * 로그인 -> 재발급 -> 로그아웃을 실제 DB(Testcontainers PostgreSQL)까지 거쳐 확인하는 통합 테스트
@@ -71,8 +81,12 @@ class AuthApiIntegrationTest {
     @Autowired
     private UserCredentialRepository userCredentialRepository;
 
-    @Autowired
+    // 비밀번호를 비교하는 시점에 끼어들기 위해 실제 인코더를 감싼다. 테스트마다 초기화된다.
+    @MockitoSpyBean
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Autowired
     private JwtDecoder jwtDecoder;
@@ -199,6 +213,71 @@ class AuthApiIntegrationTest {
 
             assertErrorCode(result, HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS");
             assertThat(refreshTokenRows()).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("로그인 중 비밀번호를 비교하는 동안")
+    class LoginDuringPasswordCheck {
+
+        // 비밀번호 비교는 그대로 하고, 끝나기 직전에 action을 실행한다.
+        private void whileCheckingPassword(Runnable action) {
+            willAnswer(invocation -> {
+                Object matched = invocation.callRealMethod();
+                action.run();
+                return matched;
+            }).given(passwordEncoder).matches(any(), any());
+        }
+
+        private void assertNoLoginSaved() {
+            assertThat(refreshTokenRows()).isEmpty();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM login_histories WHERE user_id = ?", Integer.class, userId)).isZero();
+            assertThat(userRepository.findById(userId).orElseThrow().getLastLoginAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("트랜잭션과 DB 커넥션을 잡고 있지 않는다")
+        void holdsNoConnection() throws SQLException {
+            HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
+            AtomicBoolean transactionActive = new AtomicBoolean(true);
+            AtomicInteger activeConnections = new AtomicInteger(-1);
+            whileCheckingPassword(() -> {
+                transactionActive.set(TransactionSynchronizationManager.isActualTransactionActive());
+                activeConnections.set(pool.getActiveConnections());
+            });
+
+            assertThat(login(PASSWORD)).hasStatusOk();
+
+            assertThat(transactionActive).isFalse();
+            assertThat(activeConnections).hasValue(0);
+        }
+
+        @Test
+        @DisplayName("비밀번호가 바뀌면 401 INVALID_CREDENTIALS 이고 아무것도 저장하지 않는다")
+        void rejectsWhenPasswordChanged() {
+            String newHash = passwordEncoder.encode("NewPassword1!");
+            whileCheckingPassword(() -> jdbcTemplate.update(
+                    "UPDATE user_credentials SET password_hash = ? WHERE user_id = ?", newHash, userId));
+
+            MvcTestResult result = login(PASSWORD);
+
+            assertErrorCode(result, HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS");
+            assertNoLoginSaved();
+        }
+
+        @Test
+        @DisplayName("계정이 비활성화되면 403 ACCOUNT_INACTIVE 이고, 비활성 상태가 그대로 남는다")
+        void rejectsWhenDeactivated() {
+            whileCheckingPassword(() -> jdbcTemplate.update(
+                    "UPDATE users SET status = 'INACTIVE' WHERE id = ?", userId));
+
+            MvcTestResult result = login(PASSWORD);
+
+            assertErrorCode(result, HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE");
+            assertNoLoginSaved();
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT status FROM users WHERE id = ?", String.class, userId)).isEqualTo("INACTIVE");
         }
     }
 

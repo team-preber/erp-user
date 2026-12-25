@@ -6,6 +6,11 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/erp_user}
     username: ${DB_USERNAME:erp}
     password: ${DB_PASSWORD:erp}
+    hikari:
+      # Gateway가 10초에 응답을 끊으므로 커넥션을 더 오래 기다려도 결과를 받을 클라이언트가 없음 (기본값 30초)
+      connection-timeout: 3000
+      # connection-timeout보다 짧아야 함 (기본값 5초)
+      validation-timeout: 2000
   jpa:
     open-in-view: false
     hibernate:
